@@ -91,7 +91,11 @@ python3 -m playwright install chromium   # 下载内置浏览器
 python3 yuque_sync.py login              # 弹出浏览器，扫码登录语雀
 ```
 
-登录态存在 `~/.yuque-notes-helper/profile`，只在本机，不会上传任何服务器。之后日常同步：
+登录态存在 `~/.yuque-notes-helper/profile`，只在本机，不会上传任何服务器。
+
+> **解释器要选对**：抓取依赖 playwright，得用装了它的那个 python。本机是 `~/.pyenv/shims/python3`（3.12.3），系统自带的 `python3` 可能没装。报 `ModuleNotFoundError: No module named 'playwright'` 时先 `~/.pyenv/shims/python3 -c "import playwright"` 确认一下，或者干脆 `alias yq='~/.pyenv/shims/python3 yuque_sync.py'`。
+
+之后日常同步：
 
 ```
 python3 yuque_sync.py fetch                              # 增量（默认）：遇到整页无变化就停
@@ -351,7 +355,7 @@ python3 yuque_notes.py export
 ```markdown
 # 小记｜2026年12月
 
-> 共 93 条 · 2026-12-01 至 2026-12-11 · 导出于 2026-12-12 21:47
+> 共 93 条 · 2026-12-01 至 2026-12-11 · 数据截至 2026-12-11 19:05
 
 ## 2026-12-01
 
@@ -365,6 +369,7 @@ python3 yuque_notes.py export
 ```
 
 * 同一天改过的笔记，时间后面跟「改 HH:MM」；跨天修改的，正文前加一行 `> ✎ 更新于 …`
+* 页眉写的是「数据截至 最近一条的修改时间」，不是「导出于」运行时间——只有数据真的变了正文才变，重复导出哈希不变，`upload` 的增量才有意义
 * 笔记自带的标题统一降两级（`#` → `###`），不会和月份/日期/时间标题撞级；代码块里的 `#` 不动
 * 链接卡片只保留「标题 + 链接」，不再把 URL 重复贴一遍（旧版会重复，已在本次修掉）
 * 标签行形如 `标签：#读书 #笔记`（标签名用行内代码包裹），图片保留语雀 CDN 原地址
@@ -518,6 +523,8 @@ python3 -m playwright install chromium
 用浏览器打开 `exports/00-索引.html`，点进月份文件全选复制，粘贴到语雀文档 / Notion 即可。图片是外部链接，粘贴后通常保留。
 
 ## 更新记录
+
+* **2026-12-24** 月页页眉由「导出于 <导出的钟点>」改为「数据截至 <本月最后一条修改时间>」。原来每次导出都会改掉 72 个文件的哈希，导致增量上传每次都要重传全库；改完导出变成幂等操作（连续导出两次 md5 一致），日常 `fetch → export → upload` 只会动当月。本轮已把 72 篇一次性对齐到新格式，之后再跑 `upload --dry-run` 恒为 72 篇跳过。
 
 * **2026-12-15** `upload` 增加 `-m/--mode` 三档：`incremental`（默认，按哈希只传变化月份）、`range`（`--from/--to` 范围内全部重传）、`full`（全部重传，`--full` 是简写）；`range` 缺范围会直接报错，避免误传全库。输出开头会打印当前模式与范围。顺手处理了 `| head` 这类管道关闭时的 `BrokenPipeError` 报错。
 

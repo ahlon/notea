@@ -860,6 +860,9 @@ def build_month_markdown(year, month, notes, exported_at, index_name=None):
     """
     生成单个月份的 Markdown：H1 月份 → H2 日期 → H3 时间 → 正文。
     这样在语雀、Obsidian 里都能用大纲跳转，不再是一条条加粗时间戳堆下来。
+
+    页眉写「数据截至」而不是「导出于」：只有数据变了正文才变，
+    导出动作本身不会改变哈希，增量上传才能只传真正有变化的月份。
     """
     first_day = notes[0]["created_at"].date() if notes else None
     last_day = notes[-1]["created_at"].date() if notes else None
@@ -868,9 +871,16 @@ def build_month_markdown(year, month, notes, exported_at, index_name=None):
     else:
         span = "%s 至 %s" % (first_day.strftime("%Y-%m-%d"), last_day.strftime("%Y-%m-%d"))
 
+    latest = None
+    for n in notes:
+        stamp = n["updated_at"] or n["created_at"]
+        if stamp and (latest is None or stamp > latest):
+            latest = stamp
+    cutoff = latest.strftime("%Y-%m-%d %H:%M") if latest else "-"
+
     blocks = [
         "# 小记｜%s年%s月" % (year, month),
-        "> 共 %d 条 · %s · 导出于 %s" % (len(notes), span, exported_at),
+        "> 共 %d 条 · %s · 数据截至 %s" % (len(notes), span, cutoff),
     ]
     if index_name:
         blocks.append("> 返回索引：%s" % index_name.replace(".html", ".md"))
