@@ -22,6 +22,7 @@
 抓取逻辑在 fetch_notes.py，共享基础在 yuque_common.py。
 """
 import argparse
+import hashlib
 import html
 import json
 import re
@@ -622,7 +623,7 @@ INDEX_PAGE_CSS = PALETTE_CSS + """
 """
 
 
-def build_index(months, exported_at, period=None):
+def build_index(months, cutoff, period=None):
     """生成索引页面；period=(start, end) 时标注范围并生成范围索引"""
     total = sum(c for _, c, _ in months)
     first = months[0][0] if months else "-"
@@ -676,7 +677,7 @@ def build_index(months, exported_at, period=None):
   <div class="kicker">语雀小记</div>
   <h1>%s</h1>
   <p class="lede">%s</p>
-  <p class="exported">导出于 %s</p>
+  <p class="exported">数据截至 %s</p>
 </header>
 <main>
 <table class="index-table">
@@ -691,7 +692,7 @@ def build_index(months, exported_at, period=None):
 </div>
 </body>
 </html>
-""" % (heading, INDEX_PAGE_CSS.rstrip(), heading, lede, exported_at, "\n".join(index_rows))
+""" % (heading, INDEX_PAGE_CSS.rstrip(), heading, lede, cutoff, "\n".join(index_rows))
     return index_html
 
 
@@ -913,7 +914,7 @@ def build_month_markdown(year, month, notes, exported_at, index_name=None):
     return "\n\n".join(blocks) + "\n"
 
 
-def build_index_markdown(months, exported_at, period=None):
+def build_index_markdown(months, cutoff, period=None):
     """生成 Markdown 索引"""
     total = sum(c for _, c, _ in months)
     first = months[0][0] if months else "-"
@@ -922,18 +923,45 @@ def build_index_markdown(months, exported_at, period=None):
 
     if period_desc:
         title = "语雀小记 · 索引（%s）" % period_desc
-        subtitle = "共 %d 条小记，覆盖 %d 个文件 · 筛选范围 %s · 导出于 %s" % (
-            total, len(months), period_desc, exported_at)
+        subtitle = "共 %d 条小记，覆盖 %d 个文件 · 筛选范围 %s · 数据截至 %s" % (
+            total, len(months), period_desc, cutoff)
     else:
         title = "语雀小记 · 全部索引"
-        subtitle = "共 %d 条小记（%s 至 %s），按月份归档 %d 个文件 · 导出于 %s" % (
-            total, first, last, len(months), exported_at)
+        subtitle = "共 %d 条小记（%s 至 %s），按月份归档 %d 个文件 · 数据截至 %s" % (
+            total, first, last, len(months), cutoff)
 
     lines = ["# %s" % title, "> %s" % subtitle, "", "| 月份 | 条数 |", "| --- | --- |"]
     for mk, cnt, name in months:
         y, m = mk.split("-")
         lines.append("| [%s年%s月](%s) | %d |" % (y, int(m), name.replace(".html", ".md"), cnt))
     return "\n".join(lines) + "\n"
+
+
+# ---------- 导出状态（增量写盘用） ----------
+
+EXPORT_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS export_state (
+    month      TEXT PRIMARY KEY,
+    signature  TEXT,
+    written_at TEXT
+);
+"""
+
+
+def _load_export_state(conn):
+    """月份 → 上次写盘时的数据指纹签名"""
+    try:
+        rows = conn.execute("SELECT month, signature FROM export_state").fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    return {r[0]: r[1] for r in rows}
+
+
+def _save_export_state(conn, month, signature):
+    conn.execute(
+        "INSERT OR REPLACE INTO export_state (month, signature, written_at) VALUES (?, ?, ?)",
+        (month, signature, now_cst().strftime("%Y-%m-%d %H:%M")),
+    )
 
 
 # ---------- 子命令：export ----------
@@ -1019,6 +1047,34 @@ def cmd_export(args):
     period = (start, end) if (start or end) else None
     index_name = build_index_filename(start, end)
 
+    # 每个月的数据指纹：条数 + 内容摘要（含 id/时间/正文），内容真变了才重写这个月
+    fingerprints = {}
+    for mk, notes in months.items():
+        stamps = [n["updated_at"] for n in notes if n["updated_at"]]
+        digest = hashlib.sha256()
+        for n in sorted(notes, key=lambda x: (x["created_at"], x["id"] or 0)):
+            digest.update(("%s|%s|%s|%s\n" % (
+                n["id"],
+                n["created_at"].isoformat(),
+                n["updated_at"].isoformat() if n["updated_at"] else "",
+                n["content"] or "",
+            )).encode("utf-8"))
+        fingerprints[mk] = {
+            "n": len(notes),
+            "upd": max(stamps).isoformat() if stamps else "",
+            "sha": digest.hexdigest(),
+        }
+
+    # 索引里的「数据截至」取本次范围内最新的一条修改时间
+    stamps = [fingerprints[mk]["upd"] for mk in target_months if fingerprints[mk]["upd"]]
+    cutoff = parse_ts(max(stamps)).strftime("%Y-%m-%d %H:%M") if stamps else "-"
+
+    force = bool(getattr(args, "full", False) or getattr(args, "force", False))
+    conn_state = sqlite3.connect(str(db_path))
+    conn_state.executescript(EXPORT_STATE_SCHEMA)
+    state = _load_export_state(conn_state)
+
+    written = skipped = 0
     for i, month_key in enumerate(target_months):
         notes = months[month_key]
         notes.sort(key=lambda n: n["created_at"])
@@ -1026,31 +1082,57 @@ def cmd_export(args):
         base_name = "小记｜%s年%s月" % (year, month)
         year_dir = out_dir / year
         year_dir.mkdir(parents=True, exist_ok=True)
+
+        prev_month = _month_target(target_months[i - 1], year) if i > 0 else None
+        next_month = _month_target(target_months[i + 1], year) if i + 1 < len(target_months) else None
+        html_path = year_dir / (base_name + ".html")
+        md_path = year_dir / (base_name + ".md")
+
+        signature = json.dumps({
+            "fp": fingerprints[month_key], "index": index_name,
+            "prev": prev_month, "next": next_month, "fmt": fmt,
+        }, sort_keys=True, ensure_ascii=False)
+
+        up_to_date = (
+            not force
+            and state.get(month_key) == signature
+            and (not want_html or html_path.exists())
+            and (not want_md or md_path.exists())
+        )
+        if up_to_date:
+            skipped += 1
+            summary.append((month_key, len(notes), "%s/%s.html" % (year, base_name)))
+            continue
+
         if want_html:
-            prev_month = _month_target(target_months[i - 1], year) if i > 0 else None
-            next_month = _month_target(target_months[i + 1], year) if i + 1 < len(target_months) else None
-            (year_dir / (base_name + ".html")).write_text(
-                build_month_page(year, month, notes, exported_at, "../" + index_name,
+            html_path.write_text(
+                build_month_page(year, month, notes, cutoff, "../" + index_name,
                                  prev_month, next_month), encoding="utf-8")
         if want_md:
-            (year_dir / (base_name + ".md")).write_text(
-                build_month_markdown(year, month, notes, exported_at, "../" + index_name),
+            md_path.write_text(
+                build_month_markdown(year, month, notes, cutoff, "../" + index_name),
                 encoding="utf-8")
+        _save_export_state(conn_state, month_key, signature)
+        written += 1
         summary.append((month_key, len(notes), "%s/%s.html" % (year, base_name)))
+
+    conn_state.commit()
+    conn_state.close()
 
     # 生成索引（限定范围时使用独立文件名，避免覆盖全量索引）
     index_path = out_dir / index_name
     if want_html:
-        index_path.write_text(build_index(summary, exported_at, period), encoding="utf-8")
+        index_path.write_text(build_index(summary, cutoff, period), encoding="utf-8")
     index_md_path = out_dir / index_name.replace(".html", ".md")
     if want_md:
-        index_md_path.write_text(build_index_markdown(summary, exported_at, period), encoding="utf-8")
+        index_md_path.write_text(build_index_markdown(summary, cutoff, period), encoding="utf-8")
 
     total = sum(c for _, c, _ in summary)
     if period:
         print("导出范围: %s" % describe_period(start, end))
     kinds = {"both": "HTML + Markdown", "html": "HTML", "md": "Markdown"}[fmt]
-    print("共生成 %d 个月份文件（%s，%d 条小记）：" % (len(summary), kinds, total))
+    print("共 %d 个月份文件（%s，%d 条小记）：写入 %d，跳过 %d（数据未变）"
+          % (len(summary), kinds, total, written, skipped))
     for mk, cnt, _ in summary:
         print("  %s: %d 条" % (mk, cnt))
     if want_html:
@@ -1177,6 +1259,8 @@ def build_parser():
                           help="结束月份（含），支持 YYYY-MM 或 YYYY-MM-DD")
     p_export.add_argument("--format", default="both", choices=["both", "html", "md"],
                           help="输出格式：both（默认，同时生成 HTML 与 Markdown）/ html / md")
+    p_export.add_argument("--full", action="store_true",
+                          help="忽略导出状态，所有月份全部重写（默认只重写数据有变化的月份）")
     p_export.set_defaults(func=cmd_export)
 
     p_fetch = sub.add_parser("fetch", help="打印指定时间段的抓取调用方式（需浏览器登录态）")

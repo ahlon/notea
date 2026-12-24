@@ -102,7 +102,7 @@ python3 yuque_sync.py fetch                              # 增量（默认）：
 python3 yuque_sync.py fetch --full                       # 全量：翻完所有页，补历史漏抓
 python3 yuque_sync.py fetch --from 2026-11               # 只抓 2026-11 至今
 python3 yuque_sync.py fetch --from 2026-09 --to 2026-10  # 指定区间，含边界月
-python3 yuque_sync.py export                             # 抓完导出 HTML + Markdown
+python3 yuque_sync.py export                             # 抓完导出 HTML + Markdown（只重写有变化的月份）
 python3 yuque_sync.py upload                             # 再把 Markdown 增量传到语雀知识库
 python3 yuque_sync.py status                             # 看库里多少条、最近几个月、登录态
 ```
@@ -260,17 +260,19 @@ python3 yuque_sync.py upload             # 真正上传
 知识库：小记 · 小记整理（ahlon/vle8dq），待处理 72 个月
   小记｜2026年12月  已更新（10504 字符）
 
-完成：共 72 个月，新建 0，更新 1，跳过 71（未变化），失败 0
+完成：共 72 个月，新建 0，更新 1，跳过 71（文件未动 71），失败 0
 知识库：https://www.yuque.com/ahlon/vle8dq
 ```
 
 **增量是怎么判断的**
 
-本地库里有张 `uploads` 表，记着「知识库 + 标题 → doc_id + 正文 sha256」。每篇先算哈希：
+三级漏斗，越往后越贵，能停就停：
 
-- 哈希一致、且语雀上这篇还在 → 跳过（`跳过 71` 就是这么来的）
-- 哈希变了 → `PUT` 覆盖正文
-- 语雀上找不到这个标题 → `POST` 新建，并自动归到对应年份目录
+1. **文件 stat**：`uploads` 表记着上次上传时文件的 size 与 mtime，没动就连读都不读（输出里的「文件未动 N」）
+2. **正文哈希**：文件被重写过（哪怕只改了一个字节），才读出来算 sha256；和上次一致就只更新 stat、不发请求
+3. **接口写**：哈希变了才 `PUT` 覆盖；语雀上没有这篇才 `POST` 新建，并自动归到对应年份目录
+
+所以日常一轮只会有 1–3 篇真正发请求，其余 69 篇连文件都不打开。
 
 **三种模式**
 
@@ -318,7 +320,7 @@ python3 yuque_sync.py upload --full                           # 全量重传（=
 | `--out` | `exports/` | 从哪读 Markdown |
 | `-m, --mode` | `incremental` | `incremental` / `range` / `full`，见上面三种模式 |
 | `--from` / `--to` | 不限 | 月份范围，格式 `YYYY-MM`，两头都含 |
-| `--full` | 关 | 等同 `--mode full` |
+| `--full` | 关 | 等同 `--mode full`（注意和 `export --full` 不是一回事：那边是重写文件） |
 | `--force` | 关 | 忽略哈希；配合 `--from/--to` 可只强刷某几段 |
 | `--dry-run` | 关 | 只对比，不发写请求 |
 | `--no-toc` | 关 | 只同步正文，不动目录 |
@@ -345,6 +347,8 @@ python3 yuque_notes.py export
 * `00-索引.html` — 全部月份导航（建议从这页开始看），按年分组、带相对数量条
 
 * `yyyy/小记｜yyyy年MM月.html` — 每月一个文件，按年份分目录存放，按创建时间升序
+* **默认只重写数据有变化的月份**：每月算一个内容指纹（正文 + 时间 + id 的 sha256）存在库里的 `export_state` 表，指纹没变就跳过写盘，文件 mtime 不会乱跳；要强制全量重写用 `--full`
+* 索引页每次都重生成，但内容只跟数据走（页脚是「数据截至」而不是导出时刻），所以重复导出是字节级一致的
 
 * 年份目录在导出时自动创建，例如 `exports/2026/`、`exports/2025/`；跨年的上月/下月翻页链接会自动写成 `../2025/...` 这种相对路径
 
@@ -523,6 +527,8 @@ python3 -m playwright install chromium
 用浏览器打开 `exports/00-索引.html`，点进月份文件全选复制，粘贴到语雀文档 / Notion 即可。图片是外部链接，粘贴后通常保留。
 
 ## 更新记录
+
+* **2026-12-24** 把「增量」做实，导出和上传两头都真正只动变化的部分：`export` 增加 `export_state` 表记录每月内容指纹，默认只重写数据变了的月份（`--full` 强制全量），索引页脚改为「数据截至」，重复导出字节一致；`upload` 的 `uploads` 表新增 `file_size` / `file_mtime`，先看 stat、再看哈希、最后才发请求，输出里区分「文件未动」与「内容未变」。实测：数据不变时 `export` 写入 0、`upload` 文件未动 72、耗时约 5 秒；只改一条笔记时只写那一个月、只传那一篇。
 
 * **2026-12-24** 月页页眉由「导出于 <导出的钟点>」改为「数据截至 <本月最后一条修改时间>」。原来每次导出都会改掉 72 个文件的哈希，导致增量上传每次都要重传全库；改完导出变成幂等操作（连续导出两次 md5 一致），日常 `fetch → export → upload` 只会动当月。本轮已把 72 篇一次性对齐到新格式，之后再跑 `upload --dry-run` 恒为 72 篇跳过。
 

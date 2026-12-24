@@ -270,6 +270,8 @@ def cmd_export(args):
         argv += ["--from", args.start]
     if args.end:
         argv += ["--to", args.end]
+    if getattr(args, "full", False):
+        argv += ["--full"]
     return yuque_notes.main(argv)
 
 
@@ -334,9 +336,9 @@ def cmd_upload(args):
 
     print()
     head = "预演结果" if args.dry_run else "完成"
-    print("%s：共 %d 个月，新建 %d，更新 %d，跳过 %d（未变化），失败 %d"
+    print("%s：共 %d 个月，新建 %d，更新 %d，跳过 %d（文件未动 %d），失败 %d"
           % (head, stats["total"], stats["created"], stats["updated"],
-             stats["skipped"], stats["failed"]))
+             stats["skipped"], stats.get("untouched", 0), stats["failed"]))
     if stats["placed"]:
         print("已归入年份目录：%d 篇" % stats["placed"])
     if stats["unplaced"]:
@@ -493,6 +495,8 @@ def build_parser():
     p_export.add_argument("--to", "--end", dest="end", metavar="YYYY-MM", help="结束月份")
     p_export.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径")
     p_export.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录", help="输出目录（默认 exports/）")
+    p_export.add_argument("--full", action="store_true",
+                          help="忽略导出状态，所有月份全部重写（默认只写数据有变化的月份）")
     p_export.set_defaults(func=cmd_export)
 
     p_upload = sub.add_parser("upload", help="把导出的 Markdown 上传到语雀知识库（增量/时间段/全量）",

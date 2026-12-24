@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS uploads (
     path         TEXT,
     content_hash TEXT,
     body_len     INTEGER,
+    file_size    INTEGER,
+    file_mtime   REAL,
     uploaded_at  TEXT,
     PRIMARY KEY (repo, title)
 );
@@ -59,6 +61,11 @@ def init_upload_table(db_path):
     conn = sqlite3.connect(str(db_path))
     try:
         conn.executescript(SCHEMA)
+        # 老库补列：文件大小 / 修改时间，用来在不读文件的情况下判断是否动过
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(uploads)")}
+        for name, decl in (("file_size", "INTEGER"), ("file_mtime", "REAL")):
+            if name not in cols:
+                conn.execute("ALTER TABLE uploads ADD COLUMN %s %s" % (name, decl))
         conn.commit()
     finally:
         conn.close()
@@ -69,21 +76,24 @@ def load_uploaded(db_path, repo):
     conn = sqlite3.connect(str(db_path))
     try:
         rows = conn.execute(
-            "SELECT title, doc_id, content_hash FROM uploads WHERE repo = ?", (repo,)
+            "SELECT title, doc_id, content_hash, file_size, file_mtime "
+            "FROM uploads WHERE repo = ?", (repo,)
         ).fetchall()
     finally:
         conn.close()
-    return {r[0]: (r[1], r[2]) for r in rows}
+    return {r[0]: (r[1], r[2], r[3], r[4]) for r in rows}
 
 
-def save_uploaded(db_path, repo, title, doc_id, path, content_hash, body_len):
+def save_uploaded(db_path, repo, title, doc_id, path, content_hash, body_len,
+                  file_size=None, file_mtime=None):
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute(
             "INSERT OR REPLACE INTO uploads "
-            "(repo, title, doc_id, path, content_hash, body_len, uploaded_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (repo, title, doc_id, str(path), content_hash, body_len, _now()),
+            "(repo, title, doc_id, path, content_hash, body_len, file_size, file_mtime, uploaded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (repo, title, doc_id, str(path), content_hash, body_len,
+             file_size, file_mtime, _now()),
         )
         conn.commit()
     finally:
@@ -126,12 +136,13 @@ def upload_all(repo, out_dir, db_path, start=None, end=None, dry_run=False,
                force=False, interval=1.0, place_toc=True, log=print):
     """
     增量上传。dry_run=True 只算差异、不发写请求。
-    返回统计字典：updated / created / skipped / placed / unplaced / failed / errors
+    跳过分两级：文件 stat 没变直接跳过（untouched，不读文件）；stat 变了但内容哈希一致也跳过。
+    返回统计字典：updated / created / skipped / untouched / placed / unplaced / failed / errors
     """
     init_upload_table(db_path)
     files = scan_files(out_dir, start, end)
     stats = {"total": len(files), "updated": 0, "created": 0, "skipped": 0,
-             "placed": 0, "unplaced": [], "failed": 0, "errors": []}
+             "untouched": 0, "placed": 0, "unplaced": [], "failed": 0, "errors": []}
     if not files:
         return stats
 
@@ -145,17 +156,33 @@ def upload_all(repo, out_dir, db_path, start=None, end=None, dry_run=False,
 
     for month, path in files:
         title = path.stem
-        body = yuque_api.strip_local_links(path.read_text(encoding="utf-8"))
-        digest = _hash(body)
-
-        stored_id, stored_hash = uploaded.get(title, (None, None))
+        st = path.stat()
+        stored_id, stored_hash, stored_size, stored_mtime = uploaded.get(
+            title, (None, None, None, None))
         doc_id = stored_id if stored_id in remote_ids else None
         if doc_id is None and title in remote:
             doc_id = remote[title]["id"]
 
-        if not force and doc_id and stored_hash == digest:
+        # 快路：文件大小和修改时间都没变，说明导出后没被重写，连读都不用读
+        untouched = (
+            stored_size == st.st_size
+            and stored_mtime is not None
+            and abs(stored_mtime - st.st_mtime) < 0.001
+        )
+        if not force and doc_id and stored_hash and untouched:
             stats["skipped"] += 1
-            log("  %s  未变化，跳过" % title)
+            stats["untouched"] += 1
+            continue
+
+        body = yuque_api.strip_local_links(path.read_text(encoding="utf-8"))
+        digest = _hash(body)
+
+        if not force and doc_id and stored_hash == digest:
+            # 文件被重写过但内容一样：只把新的 stat 记下来，不发请求
+            save_uploaded(db_path, repo, title, doc_id, path, digest, len(body),
+                          st.st_size, st.st_mtime)
+            stats["skipped"] += 1
+            log("  %s  内容未变，跳过" % title)
             continue
 
         if dry_run:
@@ -175,7 +202,8 @@ def upload_all(repo, out_dir, db_path, start=None, end=None, dry_run=False,
                 remote[title] = doc
                 stats["created"] += 1
                 log("  %s  已新建（%d 字符）" % (title, len(body)))
-            save_uploaded(db_path, repo, title, doc_id, path, digest, len(body))
+            save_uploaded(db_path, repo, title, doc_id, path, digest, len(body),
+                          st.st_size, st.st_mtime)
         except YuqueError as exc:
             stats["failed"] += 1
             stats["errors"].append("%s: %s" % (title, exc))
