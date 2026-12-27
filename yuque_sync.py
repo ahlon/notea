@@ -23,6 +23,7 @@ fetch_notes.py 需要一个「能在已登录页面里执行 JS」的会话对�
     python3 yuque_sync.py fetch --show               # 显示浏览器窗口（排查问题）
     python3 yuque_sync.py status                     # 看库里现在有多少条
     python3 yuque_sync.py export                     # 抓完顺手导出 HTML + Markdown
+    python3 yuque_sync.py sync                       # 一键跑完 抓取 → 导出 → 上传（增量）
 
 退出码：0 成功；2 未登录；3 接口异常；1 参数/运行错误。
 """
@@ -32,6 +33,11 @@ import os
 import sys
 import time
 from pathlib import Path
+
+# 核心模块统一放在 core/ 子目录，根目录只保留本入口
+CORE_DIR = Path(__file__).resolve().parent / "core"
+if str(CORE_DIR) not in sys.path:
+    sys.path.insert(0, str(CORE_DIR))
 
 from yuque_common import (
     DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_OUT, build_page_js, db_snapshot,

@@ -24,7 +24,7 @@
     fetch_notes.fetch_all(bu, start="2025-03", end="2025-03")
 
     # 之后生成 HTML
-    #   python3 yuque_notes.py export --from 2026-01 --to 2026-06
+    #   python3 core/yuque_notes.py export --from 2026-01 --to 2026-06
 
 抓取策略：
   - limit=20（语雀 API 上限），每页间隔 ≥1 秒，避免 IP 限流

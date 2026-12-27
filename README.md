@@ -1,6 +1,6 @@
 # 语雀小记导出工具
 
-把语雀「小记」抓取到本地 sqlite，再按月份生成独立 HTML 文件，方便回顾、总结、分析，或上传到知识库。
+把语雀「小记」抓取到本地 sqlite，按月生成 HTML + Markdown，还能增量回传到语雀知识库。日常一条 `yuque_sync.py sync` 跑完全流程。
 
 
 
@@ -16,16 +16,18 @@
 
 ```
 yuque-notes-helper/
-├── yuque_sync.py       # 命令行同步入口：login / fetch / upload / export / status
-├── yuque_api.py        # 语雀 OpenAPI 客户端（上传用：文档读改写 + 目录）
-├── upload_notes.py     # Markdown 增量上传（哈希比对 + 目录归类）
-├── yuque_notes.py      # 命令行入口：export / stats / fetch / fetch-js
-├── fetch_notes.py      # 抓取逻辑：浏览器会话中分页抓取 → sqlite
-├── yuque_common.py     # 共享基础：路径常量、接口参数、月份/时间工具、建表与写库
-├── SYNC_LOG.md         # 抓取时间线：每次 fetch 自动追加一行
-├── data/               # 本地数据（.gitignore 已排除）
-│   ├── yuque_notes.db
-│   └── fetched_*.json  # 抓取时的原始响应快照（可选备份）
+├── yuque_sync.py       # 主入口（根目录唯一的 .py）：login / fetch / export / upload / sync / status
+├── core/               # 核心模块包（内部实现，日常不用直接碰）
+│   ├── __init__.py
+│   ├── yuque_common.py # 共享基础：路径常量、接口参数、月份/时间工具、建表与写库
+│   ├── fetch_notes.py  # 抓取逻辑：浏览器会话中分页抓取 → sqlite
+│   ├── yuque_notes.py  # 导出与统计：按月 HTML + Markdown、export / stats / fetch-js
+│   ├── yuque_api.py    # 语雀 OpenAPI 客户端（上传用：文档读改写 + 目录）
+│   └── upload_notes.py # Markdown 增量上传（三级漏斗：stat → 哈希 → 接口写）
+├── data/               # 本地运行数据（.gitignore 已排除）
+│   ├── yuque_notes.db  # sqlite 主库（notes + uploads + export_state）
+│   ├── SYNC_LOG.md     # 抓取时间线：每次 fetch 自动追加一行
+│   └── legacy_json/    # 早期手动抓取的 JSON 中间快照归档（代码已不再读写）
 ├── exports/            # 按月 HTML + Markdown（.gitignore 已排除）
 │   ├── 00-索引.html     # 总索引，按年份分组
 │   ├── 00-索引.md
@@ -36,15 +38,17 @@ yuque-notes-helper/
 └── README.md
 ```
 
-六个 Python 文件的分工是单向依赖，没有重复实现：
+核心模块在 `core/` 下，单向依赖，没有重复实现；日常所有操作都走根目录的 `yuque_sync.py`（它会自动把 `core/` 加入模块搜索路径）：
 
 
 
 ```
-yuque_notes.py ──┐
-                 ├──> yuque_common.py   （无第三方依赖，纯标准库）
-fetch_notes.py ──┘
+yuque_sync.py ──> fetch_notes.py  ──┐
+            ──> yuque_notes.py  ──┼──> yuque_common.py（纯标准库）
+            ──> upload_notes.py ──┴──> yuque_api.py
 ```
+
+`TOOL_DIR` 由 `core/yuque_common.py` 的上一级目录确定（即项目根），所以无论从哪里调用，`data/` 和 `exports/` 的位置都不会变。
 
 `yuque_common.py` 提供两端共用的东西：`DEFAULT_DB` / `DEFAULT_OUT` / `CST` / API 与限流参数、
 
@@ -263,15 +267,15 @@ fetch_notes.fetch_range(bu, "2026-01", "2026-06")          # 语义化等价写�
 
 
 ```
-python3 yuque_notes.py fetch-js --offset 0 --limit 20
-python3 yuque_notes.py fetch-js --order created_at --limit 20   # 按创建时间排序
+python3 core/yuque_notes.py fetch-js --offset 0 --limit 20
+python3 core/yuque_notes.py fetch-js --order created_at --limit 20   # 按创建时间排序
 ```
 
 拿到 JSON 后自行入库（不推荐，仅用于排查问题）。
 
 ### 1.6 同步日志
 
-每次 `fetch_all` 结束都会自动往 `SYNC_LOG.md` 追加一行，不用手动记：
+每次 `fetch_all` 结束都会自动往 `data/SYNC_LOG.md` 追加一行，不用手动记：
 
 | 同步时间 | 方式 | 扫描 | 新增 | 库内条数 | 最新更新 | 备注 |
 |---|---|---|---|---|---|---|
@@ -380,7 +384,7 @@ python3 yuque_sync.py upload --full                           # 全量重传（=
 
 
 ```
-python3 yuque_notes.py export
+python3 core/yuque_notes.py export
 ```
 
 默认读 `data/yuque_notes.db`，写到 `exports/`：
@@ -446,11 +450,11 @@ python3 yuque_notes.py export
 
 
 ```
-python3 yuque_notes.py export --from 2026-01 --to 2026-06   # 2026 上半年（含两端）
-python3 yuque_notes.py export --from 2025-03 --to 2025-03   # 只要 2025 年 3 月
-python3 yuque_notes.py export --from 2026-08                 # 从 2026 年 8 月至今
-python3 yuque_notes.py export --to 2021-12                   # 截至 2021 年底
-python3 yuque_notes.py export --from 2026-01-15 --to 2026-03-31  # 精确日期也可，仍按整月归档
+python3 core/yuque_notes.py export --from 2026-01 --to 2026-06   # 2026 上半年（含两端）
+python3 core/yuque_notes.py export --from 2025-03 --to 2025-03   # 只要 2025 年 3 月
+python3 core/yuque_notes.py export --from 2026-08                 # 从 2026 年 8 月至今
+python3 core/yuque_notes.py export --to 2021-12                   # 截至 2021 年底
+python3 core/yuque_notes.py export --from 2026-01-15 --to 2026-03-31  # 精确日期也可，仍按整月归档
 ```
 
 
@@ -477,7 +481,7 @@ python3 yuque_notes.py export --from 2026-01-15 --to 2026-03-31  # 精确日期�
 
 
 ```
-python3 yuque_notes.py stats
+python3 core/yuque_notes.py stats
 ```
 
 输出：总条数、有内容条数、带标签条数、时间范围、数据库路径。
@@ -502,13 +506,13 @@ python3 yuque_notes.py stats
 | `python3 yuque_sync.py status`                              | 看库内条数与登录态        |
 | `python3 yuque_sync.py`                                     | 不带参数：完整帮助        |
 | `python3 yuque_sync.py help fetch`                          | 看某个命令的全部参数       |
-| `python3 yuque_notes.py export`                             | 生成全部月份 HTML + 索引 |
-| `python3 yuque_notes.py export --from 2026-01 --to 2026-06` | 只导出区间（含两端）       |
-| `python3 yuque_notes.py export --db a.db --out 目录`          | 指定数据库 / 输出目录     |
-| `python3 yuque_notes.py stats`                              | 查看数据库统计          |
-| `python3 yuque_notes.py fetch --from 2026-01 --to 2026-06`  | 打印该区间的抓取调用片段     |
-| `python3 yuque_notes.py fetch-js --offset 0 --limit 20`     | 输出单页抓取 JS        |
-| `python3 yuque_notes.py --help`                             | 查看帮助             |
+| `python3 core/yuque_notes.py export`                             | 生成全部月份 HTML + 索引 |
+| `python3 core/yuque_notes.py export --from 2026-01 --to 2026-06` | 只导出区间（含两端）       |
+| `python3 core/yuque_notes.py export --db a.db --out 目录`          | 指定数据库 / 输出目录     |
+| `python3 core/yuque_notes.py stats`                              | 查看数据库统计          |
+| `python3 core/yuque_notes.py fetch --from 2026-01 --to 2026-06`  | 打印该区间的抓取调用片段     |
+| `python3 core/yuque_notes.py fetch-js --offset 0 --limit 20`     | 输出单页抓取 JS        |
+| `python3 core/yuque_notes.py --help`                             | 查看帮助             |
 
 `--from` / `--to` 同时接受 `--start` / `--end` 别名；格式支持 `YYYY-MM` 与 `YYYY-MM-DD`。
 
@@ -573,6 +577,8 @@ python3 -m playwright install chromium
 用浏览器打开 `exports/00-索引.html`，点进月份文件全选复制，粘贴到语雀文档 / Notion 即可。图片是外部链接，粘贴后通常保留。
 
 ## 更新记录
+
+* **2026-12-27** 目录整理：根目录只保留主入口 `yuque_sync.py` 一个代码文件，`fetch_notes.py`、`yuque_notes.py`、`yuque_common.py`、`yuque_api.py`、`upload_notes.py` 五个模块统一收进 `core/` 包。`TOOL_DIR` 改为项目根目录，`data/`、`exports/` 位置不变；`SYNC_LOG.md` 移入 `data/`（不再进 git 仓库），早期 `data/fetched_*.json` 中间快照归档到 `data/legacy_json/`。直接跑导出子模块的命令相应改为 `python3 core/yuque_notes.py ...`，其余命令用法不变。
 
 * **2026-12-27** 新增 `sync` 子命令，把 `fetch → export → upload` 串成一条命令：默认增量，`--from/--to` 限定时间段（只抓和只传这段时间内变化的），`--full` 全链路全量。任何一步失败立即中止并返回对应退出码。时间段模式下 `export` 仍全库扫描但按指纹只写变化月份（避免把月页的「返回索引」改写成范围索引），`upload` 只处理指定月份范围。支持 `--dry-run`（仅上传预演）、`--force`（上传忽略哈希）、`--repo`、`--no-toc`、`--show`、`--no-auto-login` 等参数，不带参数的总览帮助里也已列出。
 

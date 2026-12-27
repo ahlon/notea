@@ -14,10 +14,10 @@
   fetch-js 输出单页抓取的浏览器端 JS（应急手动执行用）
 
 用法示例：
-  python3 yuque_notes.py export
-  python3 yuque_notes.py export --from 2026-01 --to 2026-06
-  python3 yuque_notes.py stats
-  python3 yuque_notes.py fetch --from 2026-11 --to 2026-11
+  python3 core/yuque_notes.py export
+  python3 core/yuque_notes.py export --from 2026-01 --to 2026-06
+  python3 core/yuque_notes.py stats
+  python3 core/yuque_notes.py fetch --from 2026-11 --to 2026-11
 
 抓取逻辑在 fetch_notes.py，共享基础在 yuque_common.py。
 """
@@ -1218,7 +1218,7 @@ def cmd_fetch(args):
     print("如果要在自定义浏览器会话里抓，也可以手动调用：")
     print()
     print("import sys")
-    print("sys.path.insert(0, %r)" % str(TOOL_DIR))
+    print("sys.path.insert(0, %r)" % str(TOOL_DIR / "core"))
     print("import fetch_notes")
     print()
     print("# 先打开 https://www.yuque.com/dashboard/notes 并确认已登录")
@@ -1234,10 +1234,10 @@ def cmd_fetch(args):
     print()
     print("# 抓取完成后生成 HTML：")
     if start or end:
-        print("python3 yuque_notes.py export --from %s --to %s"
+        print("python3 core/yuque_notes.py export --from %s --to %s"
               % (start or "1900-01", end or "2999-12"))
     else:
-        print("python3 yuque_notes.py export")
+        print("python3 core/yuque_notes.py export")
     return 0
 
 

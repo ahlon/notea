@@ -18,10 +18,11 @@ from pathlib import Path
 
 # ---------- 路径默认值 ----------
 
-TOOL_DIR = Path(__file__).resolve().parent
+# 本文件位于 <项目根>/core/ 下，项目根目录取上一级，保证 data/exports 位置不变
+TOOL_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB = TOOL_DIR / "data" / "yuque_notes.db"
 DEFAULT_OUT = TOOL_DIR / "exports"
-DEFAULT_LOG = TOOL_DIR / "SYNC_LOG.md"
+DEFAULT_LOG = TOOL_DIR / "data" / "SYNC_LOG.md"
 
 CST = timezone(timedelta(hours=8))
 
@@ -243,7 +244,7 @@ LOG_HEADER = """# 语雀小记同步日志
 def append_sync_log(time_text="", mode="-", scanned=0, added=0,
                     total=None, latest="-", note="", path=None):
     """
-    追加一条同步记录到 Markdown 日志（SYNC_LOG.md）。
+    追加一条同步记录到 Markdown 日志（data/SYNC_LOG.md）。
 
     只做追加，不改写历史行；文件不存在时自动写入表头。
     任何异常都静默返回 False，绝不影响抓取主流程。
