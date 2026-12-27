@@ -14,12 +14,10 @@
   fetch-js 输出单页抓取的浏览器端 JS（应急手动执行用）
 
 用法示例：
-  python3 core/yuque_notes.py export
-  python3 core/yuque_notes.py export --from 2026-01 --to 2026-06
-  python3 core/yuque_notes.py stats
-  python3 core/yuque_notes.py fetch --from 2026-11 --to 2026-11
+  from yuque_notes_helper import export
+  export.export_notes("data/yuque_notes.db", "exports")
 
-抓取逻辑在 fetch_notes.py，共享基础在 yuque_common.py。
+共享基础在同包的 common.py，由 cli.py 统一调度。
 """
 import argparse
 import hashlib
@@ -31,7 +29,7 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote
 
-from yuque_common import (
+from .common import (
     CST, DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_OUT, TOOL_DIR,
     build_page_js, describe_period, month_label, normalize_month,
     now_cst, parse_ts,
@@ -964,17 +962,18 @@ def _save_export_state(conn, month, signature):
     )
 
 
-# ---------- 子命令：export ----------
+# ---------- 导出主函数 ----------
 
-def cmd_export(args):
-    """export 子命令：从 sqlite 生成按月 HTML + 索引（可限定时间段）"""
-    db_path = Path(args.db)
-    out_dir = Path(args.out)
+
+def export_notes(db_path, out_dir, start=None, end=None, fmt="both", full=False):
+    """从 sqlite 生成按月 HTML 与 Markdown 及索引（默认只重写数据有变化的月份）。"""
+    db_path = Path(db_path)
+    out_dir = Path(out_dir)
 
     # 解析时间段参数
     try:
-        start = normalize_month(getattr(args, "start", None))
-        end = normalize_month(getattr(args, "end", None))
+        start = normalize_month(start)
+        end = normalize_month(end)
     except ValueError as e:
         print("错误：%s" % e)
         return 1
@@ -982,7 +981,7 @@ def cmd_export(args):
         print("错误：起始月份不能晚于结束月份（%s > %s）" % (month_label(start), month_label(end)))
         return 1
 
-    fmt = getattr(args, "format", "both") or "both"
+    fmt = fmt or "both"
     want_html = fmt in ("both", "html")
     want_md = fmt in ("both", "md")
 
@@ -1069,7 +1068,7 @@ def cmd_export(args):
     stamps = [fingerprints[mk]["upd"] for mk in target_months if fingerprints[mk]["upd"]]
     cutoff = parse_ts(max(stamps)).strftime("%Y-%m-%d %H:%M") if stamps else "-"
 
-    force = bool(getattr(args, "full", False) or getattr(args, "force", False))
+    force = bool(full)
     conn_state = sqlite3.connect(str(db_path))
     conn_state.executescript(EXPORT_STATE_SCHEMA)
     state = _load_export_state(conn_state)
@@ -1141,162 +1140,3 @@ def cmd_export(args):
         print("Markdown 索引: %s" % index_md_path)
     print("导出目录: %s" % out_dir)
     return 0
-
-
-# ---------- 子命令：stats ----------
-
-def cmd_stats(args):
-    """stats 子命令：查看数据库统计信息"""
-    db_path = Path(args.db)
-    if not db_path.exists():
-        print("错误：数据库不存在：%s" % db_path)
-        print("提示：先抓取数据（见 README「抓取数据」章节）。")
-        return 1
-
-    conn = sqlite3.connect(str(db_path))
-    cur = conn.cursor()
-    try:
-        total = cur.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
-        with_content = cur.execute("SELECT COUNT(*) FROM notes WHERE content IS NOT NULL").fetchone()[0]
-        with_tags = cur.execute("SELECT COUNT(*) FROM notes WHERE tags != '[]'").fetchone()[0]
-        min_ts = cur.execute("SELECT MIN(created_at) FROM notes").fetchone()[0]
-        max_ts = cur.execute("SELECT MAX(created_at) FROM notes").fetchone()[0]
-    except sqlite3.OperationalError as e:
-        print("错误：无法读取数据库（%s）。确认这是语雀小记数据库。" % e)
-        conn.close()
-        return 1
-    conn.close()
-
-    print("语雀小记数据库统计")
-    print("=" * 40)
-    print("总条数: %d" % total)
-    print("有内容: %d" % with_content)
-    print("带标签: %d" % with_tags)
-    print("时间范围: %s 至 %s" % (min_ts, max_ts))
-    print("数据库文件: %s" % db_path)
-    return 0
-
-
-# ---------- 子命令：fetch / fetch-js ----------
-
-def cmd_fetch_js(args):
-    """fetch-js 子命令：输出浏览器端单页抓取 JS（应急手动执行）"""
-    print(build_page_js(args.offset, args.limit, order=args.order))
-    print("# 使用说明：在已登录语雀的浏览器控制台执行该 JS（fetch 带 credentials），")
-    print("# 返回 JSON 后写入 sqlite 的 notes 表。完整自动化抓取见 fetch_notes.py。")
-    return 0
-
-
-def cmd_fetch(args):
-    """fetch 子命令：打印指定时间段的抓取调用片段（实际抓取需浏览器登录态）"""
-    try:
-        start = normalize_month(args.start)
-        end = normalize_month(args.end)
-    except ValueError as e:
-        print("错误：%s" % e)
-        return 1
-    if start and end and start > end:
-        print("错误：起始月份不能晚于结束月份（%s > %s）"
-              % (month_label(start), month_label(end)))
-        return 1
-
-    scope = describe_period(start, end) or "全部小记"
-    print("抓取范围: %s（按创建时间，含边界月份）" % scope)
-    print("目标数据库: %s" % args.db)
-    print()
-    print("推荐：直接用命令行同步（首次先跑一次 login，之后无需再登）")
-    print()
-    cmd = "python3 yuque_sync.py fetch"
-    if start:
-        cmd += " --from %s" % start
-    if end:
-        cmd += " --to %s" % end
-    print("  python3 yuque_sync.py login      # 仅首次")
-    print("  %s" % cmd)
-    print("  python3 yuque_sync.py export     # 同步后导出 HTML + Markdown")
-    print()
-    print("如果要在自定义浏览器会话里抓，也可以手动调用：")
-    print()
-    print("import sys")
-    print("sys.path.insert(0, %r)" % str(TOOL_DIR / "core"))
-    print("import fetch_notes")
-    print()
-    print("# 先打开 https://www.yuque.com/dashboard/notes 并确认已登录")
-    arg = ""
-    if start or end:
-        parts = []
-        if start:
-            parts.append("start=%r" % start)
-        if end:
-            parts.append("end=%r" % end)
-        arg = ", " + ", ".join(parts)
-    print("fetch_notes.fetch_all(bu%s)" % arg)
-    print()
-    print("# 抓取完成后生成 HTML：")
-    if start or end:
-        print("python3 core/yuque_notes.py export --from %s --to %s"
-              % (start or "1900-01", end or "2999-12"))
-    else:
-        print("python3 core/yuque_notes.py export")
-    return 0
-
-
-# ---------- 入口 ----------
-
-def build_parser():
-    parser = argparse.ArgumentParser(
-        prog="yuque_notes",
-        description="语雀小记导出工具：抓取小记到 sqlite，并按月生成 HTML 文件。",
-    )
-    sub = parser.add_subparsers(dest="command")
-
-    p_export = sub.add_parser("export", help="从 sqlite 生成按月 HTML + 索引（默认路径自动创建）")
-    p_export.add_argument("--db", default=str(DEFAULT_DB), help="sqlite 数据库路径（默认 %s）" % DEFAULT_DB)
-    p_export.add_argument("--out", default=str(DEFAULT_OUT), help="HTML 输出目录（默认 %s）" % DEFAULT_OUT)
-    p_export.add_argument("--from", "--start", dest="start", metavar="YYYY-MM",
-                          help="起始月份（含），支持 YYYY-MM 或 YYYY-MM-DD")
-    p_export.add_argument("--to", "--end", dest="end", metavar="YYYY-MM",
-                          help="结束月份（含），支持 YYYY-MM 或 YYYY-MM-DD")
-    p_export.add_argument("--format", default="both", choices=["both", "html", "md"],
-                          help="输出格式：both（默认，同时生成 HTML 与 Markdown）/ html / md")
-    p_export.add_argument("--full", action="store_true",
-                          help="忽略导出状态，所有月份全部重写（默认只重写数据有变化的月份）")
-    p_export.set_defaults(func=cmd_export)
-
-    p_fetch = sub.add_parser("fetch", help="打印指定时间段的抓取调用方式（需浏览器登录态）")
-    p_fetch.add_argument("--db", default=str(DEFAULT_DB), help="sqlite 数据库路径（默认 %s）" % DEFAULT_DB)
-    p_fetch.add_argument("--from", "--start", dest="start", metavar="YYYY-MM",
-                         help="起始月份（含），支持 YYYY-MM 或 YYYY-MM-DD")
-    p_fetch.add_argument("--to", "--end", dest="end", metavar="YYYY-MM",
-                         help="结束月份（含），支持 YYYY-MM 或 YYYY-MM-DD")
-    p_fetch.set_defaults(func=cmd_fetch)
-
-    p_stats = sub.add_parser("stats", help="查看数据库统计信息")
-    p_stats.add_argument("--db", default=str(DEFAULT_DB), help="sqlite 数据库路径（默认 %s）" % DEFAULT_DB)
-    p_stats.set_defaults(func=cmd_stats)
-
-    p_fetch_js = sub.add_parser("fetch-js", help="输出浏览器端单页抓取 JS（应急手动执行）")
-    p_fetch_js.add_argument("--offset", type=int, default=0, help="起始 offset（默认 0）")
-    p_fetch_js.add_argument("--limit", type=int, default=DEFAULT_LIMIT,
-                            help="每页条数（默认 20，语雀上限 20）")
-    p_fetch_js.add_argument("--order", default="content_updated_at",
-                            choices=["content_updated_at", "created_at"],
-                            help="排序字段（默认 content_updated_at）")
-    p_fetch_js.set_defaults(func=cmd_fetch_js)
-
-    return parser
-
-
-def main(argv=None):
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if not args.command:
-        parser.print_help()
-        return 0
-
-    return args.func(args)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

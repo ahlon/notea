@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yuque-notes-helper"
+dynamic = ["version"]
+description = "抓取语雀小记到本地 sqlite，按月导出 HTML/Markdown 并增量上传回语雀知识库的 CLI 工具"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "ahlon" }]
+dependencies = [
+    "playwright>=1.40",
+]
+
+[project.scripts]
+yuque-notes = "yuque_notes_helper.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "yuque_notes_helper.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["yuque_notes_helper*"]
+exclude = ["data*", "exports*", "core*"]

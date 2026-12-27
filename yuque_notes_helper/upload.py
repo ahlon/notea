@@ -19,8 +19,8 @@
 
 用法（一般通过 yuque_sync.py upload 调用）：
 
-    import upload_notes
-    stats = upload_notes.upload_all("ahlon/vle8dq", "exports")
+    from yuque_notes_helper import upload
+    stats = upload.upload_all("ahlon/vle8dq", "exports")
 """
 import hashlib
 import re
@@ -28,8 +28,8 @@ import sqlite3
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-import yuque_api
-from yuque_api import YuqueError
+from . import api as yuque_api
+from .api import YuqueError
 
 CST = timezone(timedelta(hours=8))
 

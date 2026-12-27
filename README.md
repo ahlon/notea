@@ -1,6 +1,6 @@
 # 语雀小记导出工具
 
-把语雀「小记」抓取到本地 sqlite，按月生成 HTML + Markdown，还能增量回传到语雀知识库。日常一条 `yuque_sync.py sync` 跑完全流程。
+把语雀「小记」抓取到本地 sqlite，按月生成 HTML + Markdown，还能增量回传到语雀知识库。日常一条全局命令 `yuque-notes sync` 跑完全流程（也兼容 `python3 -m yuque_notes_helper` 和 `yuque-notes`）。
 
 
 
@@ -10,20 +10,42 @@
 
 * 导出：每月一个 HTML，按年份放进 `exports/yyyy/`，文件名 `小记｜yyyy年MM月.html`，格式已从语雀 lake 清洗为标准 HTML
 
+## 安装与调用
+
+标准 Python 包结构（`pyproject.toml` + `setuptools`），在本仓库目录下做一次可编辑安装即可：
+
+```bash
+# 推荐用装有 playwright 的 Python 3.12 安装（--no-deps 不会改动已装好的 playwright）
+~/.pyenv/shims/python3 -m pip install --no-deps -e .
+pyenv rehash        # pyenv 用户生成 ~/.pyenv/shims/yuque-notes
+```
+
+安装后三种调用方式完全等价，共用同一套 `argparse` 参数定义：
+
+```bash
+yuque-notes sync                     # 1. 全局命令（推荐）
+python3 -m yuque_notes_helper sync   # 2. Python 模块方式
+python3 yuque_sync.py sync           # 3. 根目录兼容脚本（保留原有习惯）
+```
+
+子命令：`login` / `fetch` / `export` / `upload` / `sync` / `status`（别名 `stats`）/ `fetch-js` / `help`。
+所有子命令都支持标准 `-h` / `--help`，顶层支持 `--version` 与无参帮助。退出码：`0` 成功，`1` 业务参数或运行前错误（argparse 语法解析错误为 `2`），`2` 未登录或缺少 token，`3` 接口异常（含 429）或上传有失败篇目。
+
 ## 目录结构
-
-
 
 ```
 yuque-notes-helper/
-├── yuque_sync.py       # 主入口（根目录唯一的 .py）：login / fetch / export / upload / sync / status
-├── core/               # 核心模块包（内部实现，日常不用直接碰）
-│   ├── __init__.py
-│   ├── yuque_common.py # 共享基础：路径常量、接口参数、月份/时间工具、建表与写库
-│   ├── fetch_notes.py  # 抓取逻辑：浏览器会话中分页抓取 → sqlite
-│   ├── yuque_notes.py  # 导出与统计：按月 HTML + Markdown、export / stats / fetch-js
-│   ├── yuque_api.py    # 语雀 OpenAPI 客户端（上传用：文档读改写 + 目录）
-│   └── upload_notes.py # Markdown 增量上传（三级漏斗：stat → 哈希 → 接口写）
+├── pyproject.toml      # 打包与入口声明：[project.scripts] yuque-notes = yuque_notes_helper.cli:main
+├── yuque_sync.py       # 薄兼容入口（只做导入转发，不含参数逻辑）
+├── yuque_notes_helper/ # 标准 Python 包（相对导入，无 sys.path  hack）
+│   ├── __init__.py     # 版本号 __version__
+│   ├── __main__.py     # 支持 python3 -m yuque_notes_helper
+│   ├── cli.py          # 唯一 CLI 入口：参数解析、子命令分发、退出码
+│   ├── common.py       # 共享基础：路径常量、接口参数、月份/时间工具、建表与写库
+│   ├── fetch.py        # 抓取逻辑：浏览器会话中分页抓取 → sqlite
+│   ├── export.py       # 导出逻辑：按月 HTML + Markdown（纯函数 export_notes）
+│   ├── api.py          # 语雀 OpenAPI 客户端（上传用：文档读改写 + 目录）
+│   └── upload.py       # Markdown 增量上传（三级漏斗：stat → 哈希 → 接口写）
 ├── data/               # 本地运行数据（.gitignore 已排除）
 │   ├── yuque_notes.db  # sqlite 主库（notes + uploads + export_state）
 │   ├── SYNC_LOG.md     # 抓取时间线：每次 fetch 自动追加一行
@@ -38,17 +60,15 @@ yuque-notes-helper/
 └── README.md
 ```
 
-核心模块在 `core/` 下，单向依赖，没有重复实现；日常所有操作都走根目录的 `yuque_sync.py`（它会自动把 `core/` 加入模块搜索路径）：
-
-
+包内模块单向依赖，通过相对导入引用：
 
 ```
-yuque_sync.py ──> fetch_notes.py  ──┐
-            ──> yuque_notes.py  ──┼──> yuque_common.py（纯标准库）
-            ──> upload_notes.py ──┴──> yuque_api.py
+cli.py ──> fetch.py  ──┐
+       ──> export.py ──┼──> common.py（纯标准库）
+       ──> upload.py ──┴──> api.py
 ```
 
-`TOOL_DIR` 由 `core/yuque_common.py` 的上一级目录确定（即项目根），所以无论从哪里调用，`data/` 和 `exports/` 的位置都不会变。
+`TOOL_DIR` 由 `common.py` 的上一级目录（包目录的上级，即项目根）确定。以可编辑方式（`-e`）安装时源码位置固定，所以无论在哪个目录敲 `yuque-notes`，读写的都是项目根下的 `data/` 和 `exports/`。
 
 `yuque_common.py` 提供两端共用的东西：`DEFAULT_DB` / `DEFAULT_OUT` / `CST` / API 与限流参数、
 
@@ -82,7 +102,7 @@ yuque_sync.py ──> fetch_notes.py  ──┐
 
 语雀小记没有公开 OpenAPI，只能带网页登录 cookie 调用内部接口。所以抓取要有一个「已登录的浏览器页面」。
 
-`yuque_sync.py` 用 Playwright 的持久化 profile 解决这件事：**本机登录一次，之后就是纯命令行**。
+`yuque-notes`（兼容入口 `yuque_sync.py`） 用 Playwright 的持久化 profile 解决这件事：**本机登录一次，之后就是纯命令行**。
 
 ### 1.0 命令行同步（推荐）
 
@@ -92,23 +112,23 @@ yuque_sync.py ──> fetch_notes.py  ──┐
 cd <工具目录>
 python3 -m pip install playwright        # 已装可跳过
 python3 -m playwright install chromium   # 下载内置浏览器
-python3 yuque_sync.py login              # 弹出浏览器，扫码登录语雀
+yuque-notes login              # 弹出浏览器，扫码登录语雀
 ```
 
 登录态存在 `~/.yuque-notes-helper/profile`，只在本机，不会上传任何服务器。
 
-> **解释器要选对**：抓取依赖 playwright，得用装了它的那个 python。本机是 `~/.pyenv/shims/python3`（3.12.3），系统自带的 `python3` 可能没装。报 `ModuleNotFoundError: No module named 'playwright'` 时先 `~/.pyenv/shims/python3 -c "import playwright"` 确认一下，或者干脆 `alias yq='~/.pyenv/shims/python3 yuque_sync.py'`。
+> **解释器要选对**：抓取依赖 playwright，得用装了它的那个 python。本机是 `~/.pyenv/shims/python3`（3.12.3），系统自带的 `python3` 可能没装。报 `ModuleNotFoundError: No module named 'playwright'` 时先 `~/.pyenv/shims/python3 -c "import playwright"` 确认一下，或者干脆 `alias yq='~/.pyenv/shims/yuque-notes'`。
 
 之后日常同步：
 
 ```
-python3 yuque_sync.py fetch                              # 增量（默认）：遇到整页无变化就停
-python3 yuque_sync.py fetch --full                       # 全量：翻完所有页，补历史漏抓
-python3 yuque_sync.py fetch --from 2026-11               # 只抓 2026-11 至今
-python3 yuque_sync.py fetch --from 2026-09 --to 2026-10  # 指定区间，含边界月
-python3 yuque_sync.py export                             # 抓完导出 HTML + Markdown（只重写有变化的月份）
-python3 yuque_sync.py upload                             # 再把 Markdown 增量传到语雀知识库
-python3 yuque_sync.py status                             # 看库里多少条、最近几个月、登录态
+yuque-notes fetch                              # 增量（默认）：遇到整页无变化就停
+yuque-notes fetch --full                       # 全量：翻完所有页，补历史漏抓
+yuque-notes fetch --from 2026-11               # 只抓 2026-11 至今
+yuque-notes fetch --from 2026-09 --to 2026-10  # 指定区间，含边界月
+yuque-notes export                             # 抓完导出 HTML + Markdown（只重写有变化的月份）
+yuque-notes upload                             # 再把 Markdown 增量传到语雀知识库
+yuque-notes status                             # 看库里多少条、最近几个月、登录态
 ```
 
 **三种模式怎么选**
@@ -144,11 +164,11 @@ python3 yuque_sync.py status                             # 看库里多少条、
 直接不带参数跑，会把所有命令和每个命令的全部参数列出来：
 
 ```
-python3 yuque_sync.py           # 完整说明（命令 + 全部参数 + 常用示例）
-python3 yuque_sync.py help      # 同上
-python3 yuque_sync.py help fetch   # 只看 fetch 的参数
-python3 yuque_sync.py fetch -h     # 等价的传统写法
-python3 yuque_sync.py -h           # 同上，看总览
+yuque-notes           # 完整说明（命令 + 全部参数 + 常用示例）
+yuque-notes help      # 同上
+yuque-notes help fetch   # 只看 fetch 的参数
+yuque-notes fetch -h     # 等价的传统写法
+yuque-notes -h           # 同上，看总览
 ```
 
 帮助内容是从参数定义自动生成的，改代码不会出现文档和实际参数对不上的情况。
@@ -161,10 +181,10 @@ python3 yuque_sync.py -h           # 同上，看总览
 一条命令依次跑完 `fetch → export → upload`，哪一步失败就停在哪一步，不会拿着旧数据接着传：
 
 ```
-python3 yuque_sync.py sync                                 # 增量：抓新 → 导变化月份 → 传变化月份
-python3 yuque_sync.py sync --from 2026-11                  # 时间段：只抓/只传 2026-11 至今
-python3 yuque_sync.py sync --from 2026-11 --to 2026-11     # 时间段：只处理 2026年11月
-python3 yuque_sync.py sync --full                          # 全量：全量抓 → 全量重写导出 → 全量重传
+yuque-notes sync                                 # 增量：抓新 → 导变化月份 → 传变化月份
+yuque-notes sync --from 2026-11                  # 时间段：只抓/只传 2026-11 至今
+yuque-notes sync --from 2026-11 --to 2026-11     # 时间段：只处理 2026年11月
+yuque-notes sync --full                          # 全量：全量抓 → 全量重写导出 → 全量重传
 ```
 
 三个模式各自做了什么：
@@ -267,8 +287,8 @@ fetch_notes.fetch_range(bu, "2026-01", "2026-06")          # 语义化等价写�
 
 
 ```
-python3 core/yuque_notes.py fetch-js --offset 0 --limit 20
-python3 core/yuque_notes.py fetch-js --order created_at --limit 20   # 按创建时间排序
+yuque-notes fetch-js --offset 0 --limit 20
+yuque-notes fetch-js --order created_at --limit 20   # 按创建时间排序
 ```
 
 拿到 JSON 后自行入库（不推荐，仅用于排查问题）。
@@ -297,8 +317,8 @@ python3 -c "import yuque_common as y; y.append_sync_log(mode='手动', scanned=0
 把 `exports/yyyy/小记｜yyyy年MM月.md` 同步进语雀知识库，**按正文哈希做增量**：没变的月份一个请求都不发。
 
 ```
-python3 yuque_sync.py upload --dry-run   # 先看差异，不改动语雀
-python3 yuque_sync.py upload             # 真正上传
+yuque-notes upload --dry-run   # 先看差异，不改动语雀
+yuque-notes upload             # 真正上传
 ```
 
 典型一次输出：
@@ -332,10 +352,10 @@ python3 yuque_sync.py upload             # 真正上传
 | `full` | 全部月份 | **忽略哈希，全部重传** | 换知识库、改过模板后整体刷新 |
 
 ```
-python3 yuque_sync.py upload                                  # 增量，只动有变化的
-python3 yuque_sync.py upload --from 2026-11 --to 2026-11      # 增量 + 只看这一个月
-python3 yuque_sync.py upload --mode range --from 2026-11      # 这一个月强制重传
-python3 yuque_sync.py upload --full                           # 全量重传（= --mode full）
+yuque-notes upload                                  # 增量，只动有变化的
+yuque-notes upload --from 2026-11 --to 2026-11      # 增量 + 只看这一个月
+yuque-notes upload --mode range --from 2026-11      # 这一个月强制重传
+yuque-notes upload --full                           # 全量重传（= --mode full）
 ```
 
 几个约定：
@@ -384,7 +404,7 @@ python3 yuque_sync.py upload --full                           # 全量重传（=
 
 
 ```
-python3 core/yuque_notes.py export
+yuque-notes export
 ```
 
 默认读 `data/yuque_notes.db`，写到 `exports/`：
@@ -450,11 +470,11 @@ python3 core/yuque_notes.py export
 
 
 ```
-python3 core/yuque_notes.py export --from 2026-01 --to 2026-06   # 2026 上半年（含两端）
-python3 core/yuque_notes.py export --from 2025-03 --to 2025-03   # 只要 2025 年 3 月
-python3 core/yuque_notes.py export --from 2026-08                 # 从 2026 年 8 月至今
-python3 core/yuque_notes.py export --to 2021-12                   # 截至 2021 年底
-python3 core/yuque_notes.py export --from 2026-01-15 --to 2026-03-31  # 精确日期也可，仍按整月归档
+yuque-notes export --from 2026-01 --to 2026-06   # 2026 上半年（含两端）
+yuque-notes export --from 2025-03 --to 2025-03   # 只要 2025 年 3 月
+yuque-notes export --from 2026-08                 # 从 2026 年 8 月至今
+yuque-notes export --to 2021-12                   # 截至 2021 年底
+yuque-notes export --from 2026-01-15 --to 2026-03-31  # 精确日期也可，仍按整月归档
 ```
 
 
@@ -481,7 +501,7 @@ python3 core/yuque_notes.py export --from 2026-01-15 --to 2026-03-31  # 精确�
 
 
 ```
-python3 core/yuque_notes.py stats
+yuque-notes stats
 ```
 
 输出：总条数、有内容条数、带标签条数、时间范围、数据库路径。
@@ -492,27 +512,26 @@ python3 core/yuque_notes.py stats
 
 | 命令                                                          | 说明               |
 | ----------------------------------------------------------- | ---------------- |
-| `python3 yuque_sync.py login`                               | 首次登录，登录态存本机      |
-| `python3 yuque_sync.py sync`                                | 一键：增量抓 → 导 → 传    |
-| `python3 yuque_sync.py sync --from 2026-11`                 | 一键：只同步 2026-11 至今   |
-| `python3 yuque_sync.py sync --full`                         | 一键：全量抓 → 全量导 → 全量传 |
-| `python3 yuque_sync.py fetch`                               | 增量同步到 sqlite（默认） |
-| `python3 yuque_sync.py fetch --full`                        | 全量重扫所有页        |
-| `python3 yuque_sync.py fetch --from 2026-11`                | 只同步 2026-11 至今    |
-| `python3 yuque_sync.py fetch --from 2026-09 --to 2026-10`   | 同步指定区间           |
-| `python3 yuque_sync.py export`                              | 同步后导出 HTML + Markdown |
-| `python3 yuque_sync.py upload --dry-run`                    | 看哪些月份需要上传     |
-| `python3 yuque_sync.py upload`                              | 增量上传到语雀知识库    |
-| `python3 yuque_sync.py status`                              | 看库内条数与登录态        |
-| `python3 yuque_sync.py`                                     | 不带参数：完整帮助        |
-| `python3 yuque_sync.py help fetch`                          | 看某个命令的全部参数       |
-| `python3 core/yuque_notes.py export`                             | 生成全部月份 HTML + 索引 |
-| `python3 core/yuque_notes.py export --from 2026-01 --to 2026-06` | 只导出区间（含两端）       |
-| `python3 core/yuque_notes.py export --db a.db --out 目录`          | 指定数据库 / 输出目录     |
-| `python3 core/yuque_notes.py stats`                              | 查看数据库统计          |
-| `python3 core/yuque_notes.py fetch --from 2026-01 --to 2026-06`  | 打印该区间的抓取调用片段     |
-| `python3 core/yuque_notes.py fetch-js --offset 0 --limit 20`     | 输出单页抓取 JS        |
-| `python3 core/yuque_notes.py --help`                             | 查看帮助             |
+| `yuque-notes login`                               | 首次登录，登录态存本机      |
+| `yuque-notes sync`                                | 一键：增量抓 → 导 → 传    |
+| `yuque-notes sync --from 2026-11`                 | 一键：只同步 2026-11 至今   |
+| `yuque-notes sync --full`                         | 一键：全量抓 → 全量导 → 全量传 |
+| `yuque-notes fetch`                               | 增量同步到 sqlite（默认） |
+| `yuque-notes fetch --full`                        | 全量重扫所有页        |
+| `yuque-notes fetch --from 2026-11`                | 只同步 2026-11 至今    |
+| `yuque-notes fetch --from 2026-09 --to 2026-10`   | 同步指定区间           |
+| `yuque-notes export`                              | 同步后导出 HTML + Markdown |
+| `yuque-notes upload --dry-run`                    | 看哪些月份需要上传     |
+| `yuque-notes upload`                              | 增量上传到语雀知识库    |
+| `yuque-notes status`                              | 看库内条数与登录态        |
+| `yuque-notes`                                     | 不带参数：完整帮助        |
+| `yuque-notes help fetch`                          | 看某个命令的全部参数       |
+| `yuque-notes export`                             | 生成全部月份 HTML + 索引 |
+| `yuque-notes export --from 2026-01 --to 2026-06` | 只导出区间（含两端）       |
+| `yuque-notes export --db a.db --out 目录`          | 指定数据库 / 输出目录     |
+| `yuque-notes status`（或 `stats`）                              | 查看数据库统计          |
+| `yuque-notes fetch-js --offset 0 --limit 20`     | 输出浏览器控制台手动抓取用的 JS        |
+| `yuque-notes --help`                             | 查看帮助             |
 
 `--from` / `--to` 同时接受 `--start` / `--end` 别名；格式支持 `YYYY-MM` 与 `YYYY-MM-DD`。
 
@@ -547,7 +566,7 @@ python3 core/yuque_notes.py stats
 
 **`fetch` 报 http_429 / 退出码 3？**
 
-被限流了。等几分钟到一小时再试，或把间隔调大：`python3 yuque_sync.py fetch --interval 2.5`。
+被限流了。等几分钟到一小时再试，或把间隔调大：`yuque-notes fetch --interval 2.5`。
 
 **提示 playwright 未安装 / 找不到浏览器？**
 
@@ -578,7 +597,8 @@ python3 -m playwright install chromium
 
 ## 更新记录
 
-* **2026-12-27** 目录整理：根目录只保留主入口 `yuque_sync.py` 一个代码文件，`fetch_notes.py`、`yuque_notes.py`、`yuque_common.py`、`yuque_api.py`、`upload_notes.py` 五个模块统一收进 `core/` 包。`TOOL_DIR` 改为项目根目录，`data/`、`exports/` 位置不变；`SYNC_LOG.md` 移入 `data/`（不再进 git 仓库），早期 `data/fetched_*.json` 中间快照归档到 `data/legacy_json/`。直接跑导出子模块的命令相应改为 `python3 core/yuque_notes.py ...`，其余命令用法不变。
+* **2026-12-27** 标准化 CLI 与包结构（v0.4.0）：改为标准 Python 包 `yuque_notes_helper/`（`__main__.py` 支持 `python3 -m`，包内统一相对导入），新增 `pyproject.toml` 与 `console_scripts` 全局命令 `yuque-notes`；所有子命令与参数收敛到 `cli.py` 一处定义（`export.py` 改为纯函数 `export_notes`），根目录 `yuque_sync.py` 只保留薄转发壳；恢复标准 `-h/--help` 与 `--version`，非法月份参数改为干净报错退出码 1（不再打印 traceback）；`stats` 并入 `status`（保留 `stats` 别名），`fetch-js` 并入主入口。
+* **2026-12-27** 目录整理：根目录只保留主入口 `yuque-notes`（兼容入口 `yuque_sync.py`） 一个代码文件，`fetch_notes.py`、`yuque_notes.py`、`yuque_common.py`、`yuque_api.py`、`upload_notes.py` 五个模块统一收进 `core/` 包。`TOOL_DIR` 改为项目根目录，`data/`、`exports/` 位置不变；`SYNC_LOG.md` 移入 `data/`（不再进 git 仓库），早期 `data/fetched_*.json` 中间快照归档到 `data/legacy_json/`。直接跑导出子模块的命令相应改为 `yuque-notes ...`，其余命令用法不变。
 
 * **2026-12-27** 新增 `sync` 子命令，把 `fetch → export → upload` 串成一条命令：默认增量，`--from/--to` 限定时间段（只抓和只传这段时间内变化的），`--full` 全链路全量。任何一步失败立即中止并返回对应退出码。时间段模式下 `export` 仍全库扫描但按指纹只写变化月份（避免把月页的「返回索引」改写成范围索引），`upload` 只处理指定月份范围。支持 `--dry-run`（仅上传预演）、`--force`（上传忽略哈希）、`--repo`、`--no-toc`、`--show`、`--no-auto-login` 等参数，不带参数的总览帮助里也已列出。
 
@@ -604,7 +624,7 @@ python3 -m playwright install chromium
 
 * 2026-12-12：修复抓取不停止的问题。语雀只接受 `order=content_updated_at`，原来探测 `created_at` 永远失败，导致每次都全量扫约 430 页；改为按 `updated_at` 判断提前停止（附跨页倒序校验），`--from 2026-11` 由约 9 分钟降到 47 秒，命中结果一致。
 
-* 2026-12-12：新增 `yuque_sync.py` 命令行入口。用 Playwright 持久化 profile 保存登录态，`login` 一次之后 `fetch` / `export` / `status` 全部可在终端直接跑，不再依赖助手会话；写入增加防降级判断，列表摘要不会覆盖库内完整正文。
+* 2026-12-12：新增 `yuque-notes`（兼容入口 `yuque_sync.py`） 命令行入口。用 Playwright 持久化 profile 保存登录态，`login` 一次之后 `fetch` / `export` / `status` 全部可在终端直接跑，不再依赖助手会话；写入增加防降级判断，列表摘要不会覆盖库内完整正文。
 
 * 2026-12-06：结构整理。抽出 `yuque_common.py` 作为唯一共享层，消除两个模块里重复的月份工具、时间解析、路径常量与浏览器 JS；导出产物经逐字节比对与重构前一致。
 

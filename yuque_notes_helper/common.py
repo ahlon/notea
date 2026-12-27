@@ -18,7 +18,7 @@ from pathlib import Path
 
 # ---------- 路径默认值 ----------
 
-# 本文件位于 <项目根>/core/ 下，项目根目录取上一级，保证 data/exports 位置不变
+# 本文件位于 <项目根>/yuque_notes_helper/ 下，项目根目录取上一级，保证 data/exports 位置不变
 TOOL_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB = TOOL_DIR / "data" / "yuque_notes.db"
 DEFAULT_OUT = TOOL_DIR / "exports"

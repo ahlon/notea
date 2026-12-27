@@ -43,7 +43,7 @@ import json
 import time
 from pathlib import Path
 
-from yuque_common import (
+from .common import (
     API_BASE, DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_ORDER,
     REQUEST_INTERVAL, append_sync_log, build_page_js, db_snapshot, init_db,
     month_label, describe_period, month_range_utc, normalize_month, parse_ts, save_notes,
