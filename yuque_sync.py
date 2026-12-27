@@ -353,6 +353,78 @@ def cmd_upload(args):
     return 0 if stats["failed"] == 0 else 3
 
 
+def cmd_sync(args):
+    """一键完成 fetch → export → upload（增量 / 时间段 / 全量）"""
+    from types import SimpleNamespace
+
+    try:
+        start = normalize_month(args.start)
+        end = normalize_month(args.end)
+    except ValueError as exc:
+        print("参数有误：%s" % exc)
+        return 1
+    if start and end and start > end:
+        print("起始月份不能晚于结束月份：%s > %s" % (start, end))
+        return 1
+
+    if args.full:
+        label = "全量（抓全部 + 重写全部导出 + 重传全部）"
+        up_start = up_end = None
+        up_mode = "full"
+    elif start or end:
+        label = "时间段 %s" % describe_period(start, end)
+        up_start, up_end = start, end
+        up_mode = "incremental"
+    else:
+        label = "增量（只抓新的 + 只导变化的 + 只传变化的）"
+        up_start = up_end = None
+        up_mode = "incremental"
+
+    print("=== 一键同步 · %s ===" % label)
+    t0 = time.time()
+
+    # 1/3 抓取
+    print("\n[1/3] fetch 抓取小记")
+    fetch_args = SimpleNamespace(
+        start=args.start, end=args.end, db=args.db,
+        show=args.show, no_auto_login=args.no_auto_login,
+        login_wait=args.login_wait,
+        full=bool(args.full and not (start or end)),
+        interval=args.interval, max_pages=args.max_pages, offset=0,
+    )
+    rc = cmd_fetch(fetch_args)
+    if rc != 0:
+        print("\n抓取未成功（退出码 %d），已中止，不再导出和上传。" % rc)
+        return rc
+
+    # 2/3 导出：始终全量扫描本地库，按数据指纹只重写变化的月份。
+    # 不传 --from/--to 给 export，避免把月页的「返回索引」改写成临时范围索引。
+    print("\n[2/3] export 导出 HTML + Markdown")
+    export_args = SimpleNamespace(
+        db=args.db, out=args.out, start=None, end=None, full=args.full,
+    )
+    rc = cmd_export(export_args)
+    if rc != 0:
+        print("\n导出未成功（退出码 %d），已中止，不上传。" % rc)
+        return rc
+
+    # 3/3 上传
+    print("\n[3/3] upload 上传到语雀知识库")
+    upload_args = SimpleNamespace(
+        repo=args.repo, out=args.out, db=args.db,
+        start=up_start, end=up_end, mode=up_mode,
+        full=args.full, force=args.force,
+        dry_run=args.dry_run, no_toc=args.no_toc, interval=args.interval,
+    )
+    rc = cmd_upload(upload_args)
+    if rc != 0:
+        print("\n上传存在失败（退出码 %d）。" % rc)
+        return rc
+
+    print("\n三步全部完成（%s），总耗时 %.1f 秒。" % (label, time.time() - t0))
+    return 0
+
+
 def cmd_status(args):
     db = Path(args.db)
     if not db.exists():
@@ -421,6 +493,9 @@ def render_overview(parser):
         lines.append("")
     lines.append("")
     lines.append("常用：")
+    lines.append("  python3 yuque_sync.py sync                  # 一键：增量抓 → 导变化月份 → 传变化月份")
+    lines.append("  python3 yuque_sync.py sync --from 2026-11   # 一键：只同步 2026-11 至今")
+    lines.append("  python3 yuque_sync.py sync --full           # 一键：全量抓 → 全量导 → 全量传")
     lines.append("  python3 yuque_sync.py login                 # 首次登录，或登录失效时重登")
     lines.append("  python3 yuque_sync.py fetch                 # 日常增量同步（十几秒）")
     lines.append("  python3 yuque_sync.py fetch --full          # 全量兜底（翻完所有页）")
@@ -525,6 +600,40 @@ def build_parser():
     p_upload.set_defaults(func=cmd_upload)
 
 
+    p_sync = sub.add_parser(
+        "sync", help="一键跑完 fetch → export → upload（增量/时间段/全量）",
+        description="一键同步：依次执行 fetch → export → upload。默认增量；--from/--to 限定时间段；--full 全量",
+    )
+    p_sync.add_argument("--from", "--start", dest="start", metavar="YYYY-MM",
+                        help="起始月份（含），只抓/只传这段时间，可写 YYYY-MM-DD")
+    p_sync.add_argument("--to", "--end", dest="end", metavar="YYYY-MM",
+                        help="结束月份（含），只抓/只传这段时间，可写 YYYY-MM-DD")
+    p_sync.add_argument("--full", action="store_true",
+                        help="全量一条龙：全量抓取 + 全部重写导出 + 全部重传")
+    p_sync.add_argument("--repo", default="ahlon/vle8dq", metavar="用户/知识库",
+                        help="目标知识库（默认 ahlon/vle8dq）")
+    p_sync.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录",
+                        help="导出目录（默认 exports/）")
+    p_sync.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
+                        help="sqlite 路径（默认 data/yuque_notes.db）")
+    p_sync.add_argument("--interval", type=float, default=1.2, metavar="秒",
+                        help="抓取/上传的请求间隔秒数，勿低于 1（默认 1.2）")
+    p_sync.add_argument("--max-pages", type=int, default=None, metavar="页",
+                        help="抓取最多翻多少页（调试用）")
+    p_sync.add_argument("--force", action="store_true",
+                        help="上传时忽略哈希：增量/时间段模式下把范围内的月份全部重传")
+    p_sync.add_argument("--dry-run", action="store_true",
+                        help="抓取和导出照常执行，只有最后上传改为预演（不改动语雀）")
+    p_sync.add_argument("--no-toc", action="store_true",
+                        help="上传时不处理目录归类")
+    p_sync.add_argument("--show", action="store_true",
+                        help="抓取时显示浏览器窗口，便于排查")
+    p_sync.add_argument("--no-auto-login", action="store_true",
+                        help="抓取登录失效时只提示，不自动弹出登录窗口")
+    p_sync.add_argument("--login-wait", type=int, default=300, metavar="秒",
+                        help="自动登录最长等待秒数（默认 300）")
+    p_sync.set_defaults(func=cmd_sync)
+
     p_status = sub.add_parser("status", help="查看数据库与登录态",
                               description="查看本地库条数、最近月份、登录态路径")
     p_status.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径")
@@ -536,7 +645,7 @@ def build_parser():
     p_help.set_defaults(func=cmd_help)
 
     SUB_HELP.clear()
-    for name in ("login", "fetch", "export", "upload", "status", "help"):
+    for name in ("login", "fetch", "export", "upload", "sync", "status", "help"):
         SUB_HELP[name] = sub.choices[name]
     return p
 

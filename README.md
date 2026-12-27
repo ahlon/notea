@@ -152,7 +152,50 @@ python3 yuque_sync.py -h           # 同上，看总览
 
 **防降级**：列表接口对长小记只返回截断摘要（带 `note-viewmore` 标记）。写入时如果库内已有完整正文，会保留旧正文、只更新时间和标签，不会让摘要把完整内容覆盖掉。
 
-### 1.1 在助手会话里抓（另一种方式）
+### 1.1 一键跑完整条链路（sync，最省事）
+
+一条命令依次跑完 `fetch → export → upload`，哪一步失败就停在哪一步，不会拿着旧数据接着传：
+
+```
+python3 yuque_sync.py sync                                 # 增量：抓新 → 导变化月份 → 传变化月份
+python3 yuque_sync.py sync --from 2026-11                  # 时间段：只抓/只传 2026-11 至今
+python3 yuque_sync.py sync --from 2026-11 --to 2026-11     # 时间段：只处理 2026年11月
+python3 yuque_sync.py sync --full                          # 全量：全量抓 → 全量重写导出 → 全量重传
+```
+
+三个模式各自做了什么：
+
+| 模式 | fetch | export | upload |
+| --- | --- | --- | --- |
+| 默认（增量） | 遇到整页无变化就停 | 全库扫描，只重写数据变了的月份 | 只传正文变了的月份 |
+| `--from/--to` | 按时间段抓，整页早于起始月提前停 | 同上（保证月页与主索引链接一致） | 只传指定月份范围内有变化的 |
+| `--full` | 翻完所有页 | 忽略指纹全部重写 | 忽略哈希全部重传 |
+
+几个实用的开关：
+
+- `--dry-run`：抓取和导出照常做，**只有最后一步上传改为预演**（不改动语雀），适合先看要动哪几篇
+- `--force`：不改变 fetch/export 的模式，只让最后一步上传忽略哈希（比如 `sync --from 2026-11 --force` 强刷 11 月以来的语雀文档）
+- 复用了 fetch 的全部保障：登录失效自动弹登录（`--no-auto-login` 可关）、`--interval` 限速（默认 1.2 秒）、`--show` 显示浏览器窗口
+
+典型输出（增量日常跑，十几秒）：
+
+```
+=== 一键同步 · 增量（只抓新的 + 只导变化的 + 只传变化的） ===
+
+[1/3] fetch 抓取小记
+...
+[2/3] export 导出 HTML + Markdown
+共 72 个月份文件（HTML + Markdown，8825 条小记）：写入 0，跳过 72（数据未变）
+
+[3/3] upload 上传到语雀知识库
+完成：共 72 个月，新建 0，更新 1，跳过 71（文件未动 0），失败 0
+
+三步全部完成（...），总耗时 17.3 秒。
+```
+
+### 1.2 单步分开跑
+
+### 1.3 在助手会话里抓（另一种方式）
 
 `fetch_notes.fetch_all()` 的第一个参数是一个「会话对象」，只要它提供 `js(code)` 方法（在已登录的小记页面上下文执行 JS 并返回字符串）即可。也可直接让豆包助手帮你抓：
 
@@ -169,7 +212,7 @@ fetch_notes.fetch_all(bu)                                # 全量
 fetch_notes.fetch_all(bu, start="2026-01", end="2026-06") # 指定区间
 ```
 
-### 1.2 只抓指定时间段
+### 1.4 只抓指定时间段
 
 `start` / `end` 按**创建时间**（北京时间）筛选，**边界月份包含在内**，格式 `YYYY-MM` 或 `YYYY-MM-DD`：
 
@@ -207,7 +250,7 @@ fetch_notes.fetch_range(bu, "2026-01", "2026-06")          # 语义化等价写�
 
 `start`、`end`、`mode`（`all` / `range_updated_sorted` / `full_scan_filtered`）、`stopped_early`。
 
-### 1.3 应急：手动在浏览器控制台跑
+### 1.5 应急：手动在浏览器控制台跑
 
 
 
@@ -226,7 +269,7 @@ python3 yuque_notes.py fetch-js --order created_at --limit 20   # 按创建时�
 
 拿到 JSON 后自行入库（不推荐，仅用于排查问题）。
 
-### 1.4 同步日志
+### 1.6 同步日志
 
 每次 `fetch_all` 结束都会自动往 `SYNC_LOG.md` 追加一行，不用手动记：
 
@@ -446,6 +489,9 @@ python3 yuque_notes.py stats
 | 命令                                                          | 说明               |
 | ----------------------------------------------------------- | ---------------- |
 | `python3 yuque_sync.py login`                               | 首次登录，登录态存本机      |
+| `python3 yuque_sync.py sync`                                | 一键：增量抓 → 导 → 传    |
+| `python3 yuque_sync.py sync --from 2026-11`                 | 一键：只同步 2026-11 至今   |
+| `python3 yuque_sync.py sync --full`                         | 一键：全量抓 → 全量导 → 全量传 |
 | `python3 yuque_sync.py fetch`                               | 增量同步到 sqlite（默认） |
 | `python3 yuque_sync.py fetch --full`                        | 全量重扫所有页        |
 | `python3 yuque_sync.py fetch --from 2026-11`                | 只同步 2026-11 至今    |
@@ -527,6 +573,8 @@ python3 -m playwright install chromium
 用浏览器打开 `exports/00-索引.html`，点进月份文件全选复制，粘贴到语雀文档 / Notion 即可。图片是外部链接，粘贴后通常保留。
 
 ## 更新记录
+
+* **2026-12-27** 新增 `sync` 子命令，把 `fetch → export → upload` 串成一条命令：默认增量，`--from/--to` 限定时间段（只抓和只传这段时间内变化的），`--full` 全链路全量。任何一步失败立即中止并返回对应退出码。时间段模式下 `export` 仍全库扫描但按指纹只写变化月份（避免把月页的「返回索引」改写成范围索引），`upload` 只处理指定月份范围。支持 `--dry-run`（仅上传预演）、`--force`（上传忽略哈希）、`--repo`、`--no-toc`、`--show`、`--no-auto-login` 等参数，不带参数的总览帮助里也已列出。
 
 * **2026-12-24** 把「增量」做实，导出和上传两头都真正只动变化的部分：`export` 增加 `export_state` 表记录每月内容指纹，默认只重写数据变了的月份（`--full` 强制全量），索引页脚改为「数据截至」，重复导出字节一致；`upload` 的 `uploads` 表新增 `file_size` / `file_mtime`，先看 stat、再看哈希、最后才发请求，输出里区分「文件未动」与「内容未变」。实测：数据不变时 `export` 写入 0、`upload` 文件未动 72、耗时约 5 秒；只改一条笔记时只写那一个月、只传那一篇。
 
