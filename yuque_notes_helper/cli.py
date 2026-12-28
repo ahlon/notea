@@ -693,8 +693,297 @@ def _run_inline_command(tokens):
         return 1
 
 
-def run_repl():
-    """交互式命令循环：支持历史记录、Tab 补全、Ctrl+C 中断当前命令而不退出会话。"""
+# ---- 菜单选择组件 ----
+
+MAIN_MENU_ITEMS = [
+    ("sync",   "一键同步 sync",   "依次完成 抓取 → 导出 → 上传"),
+    ("fetch",  "抓取 fetch",      "把语雀小记抓到本地 sqlite 数据库"),
+    ("export", "导出 export",     "生成按月 HTML + Markdown 文件"),
+    ("upload", "上传 upload",     "把导出的 Markdown 增量上传到语雀"),
+    ("status", "状态 status",     "查看库内条数、最近月份与登录态"),
+    ("login",  "登录 login",      "弹出浏览器扫码登录（登录失效时用）"),
+    ("manual", "手动输入命令",     "进入提示符直接敲子命令（输 menu 返回菜单）"),
+    ("help",   "帮助 help",       "查看全部子命令说明"),
+    ("exit",   "退出",            "退出交互模式（也可按 q / Esc / Ctrl+D）"),
+]
+
+
+def _read_menu_key(fd):
+    """读取一个方向键/单键输入，返回 'up'/'down'/'enter'/'esc' 或普通字符。"""
+    import select
+    ch = os.read(fd, 1)
+    if not ch:
+        return "esc"
+    if ch in (b"\r", b"\n"):
+        return "enter"
+    if ch == b"\x1b":
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if r:
+            seq = b""
+            while len(seq) < 2:
+                part = os.read(fd, 2 - len(seq))
+                if not part:
+                    break
+                seq += part
+            if seq in (b"[A", b"OA"):
+                return "up"
+            if seq in (b"[B", b"OB"):
+                return "down"
+        return "esc"
+    try:
+        return ch.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+
+
+def _select_menu(title, items):
+    """显示可选菜单并返回选中的 items 索引；取消/退出请求返回 None。
+
+    items: [(key, label, desc), ...]
+    TTY 下支持 ↑/↓ 方向键高亮 + 回车选中 + 数字键直选；非 TTY（管道/重定向）降级为输入序号或名称。
+    """
+    import termios
+    import tty
+
+    is_tty = sys.stdin.isatty() and sys.stdout.isatty()
+    if not is_tty:
+        print("\n" + title)
+        for idx, (key, label, desc) in enumerate(items, 1):
+            print("  %d) %-18s %s" % (idx, label, desc))
+        while True:
+            try:
+                raw = input("请选择编号或名称（q 退出）: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return None
+            if raw.lower() in ("q", "quit", "exit"):
+                return None
+            if raw.isdigit() and 1 <= int(raw) <= len(items):
+                return int(raw) - 1
+            matched = [i for i, (k, l, _) in enumerate(items) if k == raw.lower()]
+            if matched:
+                return matched[0]
+            print("无效选择：%s（请输入 1-%d 的编号）" % (raw, len(items)))
+
+    fd = sys.stdin.fileno()
+    out = sys.stdout
+    pos = 0
+    n = len(items)
+    out.write(title + "\n")
+    out.flush()
+
+    def draw_line(i):
+        key, label, desc = items[i]
+        prefix = "  ❯ " if i == pos else "    "
+        text = "%s%-18s  %s" % (prefix, label, desc)
+        if i == pos:
+            return "\r\x1b[2K\x1b[36m\x1b[1m" + text + "\x1b[0m\n"
+        return "\r\x1b[2K" + text + "\n"
+
+    for i in range(n):
+        out.write(draw_line(i))
+    out.write("\x1b[?25l")  # 隐藏光标
+    out.flush()
+
+    try:
+        old = termios.tcgetattr(fd)
+        tty.setcbreak(fd)  # 用 cbreak 而非 raw，保留输出换行映射 OPOST
+        try:
+            while True:
+                k = _read_menu_key(fd)
+                if k in ("up", "k"):
+                    pos = (pos - 1) % n
+                elif k in ("down", "j"):
+                    pos = (pos + 1) % n
+                elif k == "enter":
+                    return pos
+                elif k in ("esc", "q"):
+                    return None
+                elif k.isdigit():
+                    num = int(k)
+                    if 1 <= num <= n:
+                        return num - 1
+                    continue
+                else:
+                    continue
+                # 重绘整个列表：当前光标在菜单最后一行之下，先上移 n 行逐行覆盖重绘
+                out.write("\x1b[%dA" % n)
+                for i in range(n):
+                    out.write(draw_line(i))
+                out.flush()
+        except KeyboardInterrupt:
+            return None
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            # 光标此时位于菜单最后一行之下，恢复光标显示即可，后续输出自然接续
+            out.write("\x1b[?25h\r")
+            out.flush()
+    finally:
+        out.write("\x1b[?25h")
+        out.flush()
+
+
+def _ask_month(prompt, default=""):
+    """在普通 input 模式下询问月份（YYYY-MM），返回规范化后的 YYYY-MM 或 None（取消）。"""
+    suffix = "（回车默认 %s，输入 q 返回）: " % default if default else "（格式如 2026-11，输入 q 返回）: "
+    while True:
+        try:
+            raw = input(prompt + suffix).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if raw.lower() in ("q", "quit"):
+            return None
+        if not raw and default:
+            return default
+        if raw:
+            try:
+                return normalize_month(raw)
+            except ValueError as exc:
+                print("月份格式不正确：%s，请重试。" % exc)
+                continue
+        print("请输入月份，或输入 q 返回。")
+
+
+def _ask_optional_end():
+    while True:
+        try:
+            raw = input("结束月份（直接回车 = 至今；输入 q 返回）: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if raw.lower() in ("q", "quit"):
+            return None
+        if not raw:
+            return ""  # 空字符串表示不限结束月
+        try:
+            return normalize_month(raw)
+        except ValueError as exc:
+            print("月份格式不正确：%s，请重试。" % exc)
+
+
+def _ask_range():
+    """时间段向导：返回 (start, end) 或 None（用户取消）。"""
+    from datetime import datetime
+    cur = datetime.now().strftime("%Y-%m")
+    start = _ask_month("起始月份", default=cur)
+    if start is None:
+        return None
+    end = _ask_optional_end()
+    if end is None:
+        return None
+    return start, end
+def _wizard_args(choice_key):
+    """根据主菜单选项生成最终子命令参数列表；返回 None 表示用户取消/返回主菜单。"""
+    if choice_key in ("status", "login", "help"):
+        return [choice_key]
+
+    if choice_key == "sync":
+        items = [
+            ("inc",   "增量同步",       "只抓新的，只导和传有变化的月份（日常推荐）"),
+            ("dry",   "增量预览",       "先完整跑一遍流程，但不真正上传修改语雀（--dry-run）"),
+            ("range", "时间段同步",     "指定起止月份，只同步该时间段内的数据"),
+            ("full",  "全量同步",       "全量抓取 + 全部重写导出 + 全部重传（兜底用）"),
+            ("back",  "返回主菜单",     ""),
+        ]
+        i = _select_menu("【一键同步】请选择同步方式：", items)
+        if i is None or items[i][0] == "back":
+            return None
+        kind = items[i][0]
+        if kind == "inc":
+            return ["sync"]
+        if kind == "dry":
+            return ["sync", "--dry-run"]
+        if kind == "full":
+            return ["sync", "--full"]
+        rng = _ask_range()
+        if not rng:
+            return None
+        start, end = rng
+        args = ["sync", "--from", start]
+        if end:
+            args += ["--to", end]
+        return args
+
+    if choice_key == "fetch":
+        items = [
+            ("inc",   "增量抓取",       "遇到整页无变化即停（日常推荐）"),
+            ("range", "时间段抓取",     "只抓指定起止月份的小记"),
+            ("full",  "全量抓取",       "翻完所有历史页，补回漏抓数据（--full）"),
+            ("back",  "返回主菜单",     ""),
+        ]
+        i = _select_menu("【抓取小记】请选择抓取范围：", items)
+        if i is None or items[i][0] == "back":
+            return None
+        kind = items[i][0]
+        if kind == "inc":
+            return ["fetch"]
+        if kind == "full":
+            return ["fetch", "--full"]
+        rng = _ask_range()
+        if not rng:
+            return None
+        start, end = rng
+        args = ["fetch", "--from", start]
+        if end:
+            args += ["--to", end]
+        return args
+
+    if choice_key == "export":
+        items = [
+            ("inc",   "增量导出",       "按内容指纹只重写有变化的月份（默认）"),
+            ("full",  "全量重写导出",   "强制重写全部月份文件（--full）"),
+            ("back",  "返回主菜单",     ""),
+        ]
+        i = _select_menu("【导出文件】请选择导出方式：", items)
+        if i is None or items[i][0] == "back":
+            return None
+        kind = items[i][0]
+        return ["export", "--full"] if kind == "full" else ["export"]
+
+    if choice_key == "upload":
+        items = [
+            ("inc",   "增量上传",       "只上传正文有变化的月份（默认）"),
+            ("dry",   "预览差异",       "只显示会新建/更新哪些月份，不改语雀（--dry-run）"),
+            ("range", "指定范围重传",   "强制重传指定月份区间的文档"),
+            ("full",  "全量重传",       "全部月份强制重新上传（--full）"),
+            ("back",  "返回主菜单",     ""),
+        ]
+        i = _select_menu("【上传到语雀】请选择上传方式：", items)
+        if i is None or items[i][0] == "back":
+            return None
+        kind = items[i][0]
+        if kind == "inc":
+            return ["upload"]
+        if kind == "dry":
+            return ["upload", "--dry-run"]
+        if kind == "full":
+            return ["upload", "--full"]
+        rng = _ask_range()
+        if not rng:
+            return None
+        start, end = rng
+        args = ["upload", "-m", "range", "--from", start]
+        if end:
+            args += ["--to", end]
+        return args
+
+    return None
+
+
+def _exec_tokens(tokens):
+    """执行一条子命令（浏览器/上传类走隔离子进程）。"""
+    print("\n>>> 执行：yuque-notes %s" % " ".join(tokens))
+    if tokens[0] in ("fetch", "sync", "upload", "login"):
+        rc = _run_subprocess_command(tokens)
+    else:
+        rc = _run_inline_command(tokens)
+    if rc:
+        print("[命令退出码 %d]" % rc)
+
+
+def _manual_loop():
+    """手动命令输入子模式：保留连续输入体验，输入 menu / m 返回选择菜单。"""
     try:
         import readline
     except ImportError:
@@ -703,108 +992,91 @@ def run_repl():
     data_home = DEFAULT_DB.parent.parent
     hist_file = data_home / "history"
     option_map = _repl_completer_options()
-    sub_names = sorted(set(list(option_map.keys()) + ["help", "exit", "quit"]))
-
-    def _complete(text, state):
-        try:
-            buf = readline.get_line_buffer() if readline else ""
-        except Exception:
-            buf = ""
-        stripped = buf.lstrip()
-        # 行首（或仅 yuque-notes 前缀后）补子命令，其余位置补选项
-        prefix_parts = stripped.split()
-        first_word_only = (not prefix_parts) or (
-            len(prefix_parts) == 1 and not stripped.endswith(" ")
-        )
-        if first_word_only and text != "yuque-notes":
-            candidates = [c for c in sub_names if c.startswith(text)]
-        else:
-            cmd_name = prefix_parts[0] if prefix_parts else ""
-            opts = option_map.get(cmd_name, [])
-            candidates = [c for c in opts if c.startswith(text)] if text else opts
-        try:
-            return candidates[state]
-        except IndexError:
-            return None
+    sub_names = sorted(set(list(option_map.keys()) + ["menu", "help", "exit"]))
 
     if readline:
         try:
             data_home.mkdir(parents=True, exist_ok=True)
             if hist_file.exists():
                 readline.read_history_file(str(hist_file))
-            readline.set_history_length(500)
             readline.set_completer_delims(" \t\n")
+            def _complete(text, state):
+                buf = readline.get_line_buffer()
+                parts = buf.lstrip().split()
+                first = (not parts) or (len(parts) == 1 and not buf.endswith(" "))
+                cand = sub_names if first else option_map.get(parts[0], [])
+                opts = [c for c in cand if c.startswith(text)] if text else cand
+                return opts[state] if state < len(opts) else None
             readline.set_completer(_complete)
             readline.parse_and_bind("tab: complete")
         except Exception:
             pass
 
-    print(REPL_BANNER % {"version": __version__})
-
+    print("已进入手动输入模式（输入 menu 返回选择菜单，输入 exit 退出）。")
     while True:
         try:
-            raw = input("\nyuque-notes> ")
+            raw = input("\nyuque-notes> ").strip()
         except KeyboardInterrupt:
-            # 输入提示符处 Ctrl+C：不退出会话
-            print("\n（输入 exit 或按 Ctrl+D 退出）")
+            print("\n（输入 menu 返回菜单，exit 退出）")
             continue
         except EOFError:
-            print("\n再见。")
-            break
+            print()
+            return "exit"
 
-        line = raw.strip()
-        if not line:
+        if not raw:
             continue
-
-        if line.startswith("!"):
-            # ! 前缀直接执行 shell 命令（如 !ls -l）
-            import subprocess
-            try:
-                subprocess.call(line[1:].strip(), shell=True)
-            except KeyboardInterrupt:
-                print("\n已中断 shell 命令。")
+        if raw.lower() in ("m", "menu"):
+            return "menu"
+        if raw.startswith("!"):
+            import subprocess as _sp
+            _sp.call(raw[1:].strip(), shell=True)
             continue
-
         try:
-            tokens = shlex.split(line, posix=True)
+            tokens = shlex.split(raw, posix=True)
         except ValueError as exc:
-            print("输入解析失败（检查引号是否闭合）：%s" % exc, file=sys.stderr)
+            print("输入解析失败：%s" % exc, file=sys.stderr)
             continue
+        if tokens and tokens[0] == "yuque-notes":
+            tokens = tokens[1:]
         if not tokens:
             continue
-
-        # 兼容直接粘贴整行 `yuque-notes sync ...` 的习惯写法
-        if tokens[0] == "yuque-notes":
-            tokens = tokens[1:]
-            if not tokens:
-                continue
-
-        cmd = tokens[0]
-        if cmd in REPL_EXIT_WORDS and len(tokens) == 1:
-            print("再见。")
-            break
-        if cmd == "?":
+        if tokens[0].lower() in REPL_EXIT_WORDS and len(tokens) == 1:
+            return "exit"
+        if tokens[0] == "?":
             tokens = ["help"] + tokens[1:]
         if tokens[0] == "repl":
             print("当前已在交互模式中。")
             continue
-
-        # 会启动浏览器或发上传请求的耗时子命令放到独立子进程执行：
-        # 1) Playwright 管道状态与 REPL 主进程完全隔离；
-        # 2) Ctrl+C 可随时打断并干净回收子进程，不会把会话卡死或污染 readline。
-        if tokens[0] in ("fetch", "sync", "upload", "login"):
-            rc = _run_subprocess_command(tokens)
-        else:
-            rc = _run_inline_command(tokens)
-        if rc:
-            print("[命令退出码 %d]" % rc)
+        _exec_tokens(tokens)
 
     if readline:
         try:
             readline.write_history_file(str(hist_file))
         except Exception:
             pass
-    return 0
+
+
+def run_repl():
+    """菜单驱动的交互主循环：方向键选择子命令与执行模式，也支持切换手动输入。"""
+    print(REPL_BANNER % {"version": __version__})
+    while True:
+        idx = _select_menu("请选择要执行的操作（↑/↓ 选择，回车确认，或直接按数字键）：", MAIN_MENU_ITEMS)
+        if idx is None:
+            print("再见。")
+            break
+        key = MAIN_MENU_ITEMS[idx][0]
+        if key == "exit":
+            print("再见。")
+            break
+        if key == "manual":
+            r = _manual_loop()
+            if r == "exit":
+                print("再见。")
+                break
+            continue
+        args_list = _wizard_args(key)
+        if args_list:
+            _exec_tokens(args_list)
 
 
 def cmd_repl(args):
