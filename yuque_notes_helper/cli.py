@@ -4,10 +4,9 @@
 语雀小记命令行入口（包内唯一 CLI 定义）
 ======================================
 
-三种等价调用方式：
-  yuque-notes <子命令>                 # pip 安装后的全局命令（推荐）
-  python3 -m yuque_notes_helper ...    # 模块方式运行
-  python3 yuque_sync.py ...            # 项目根目录下的兼容入口脚本
+标准调用方式（pipx / pip 安装后）：
+  yuque-notes <子命令>                 # 全局命令（推荐）
+  python3 -m yuque_notes_helper ...    # 模块方式运行（源码目录下）
 
 子命令：login / fetch / export / upload / sync / status(别名 stats) / fetch-js / help
 退出码：0 成功；1 参数错误；2 未登录或缺少 token；3 接口异常（含 429）或上传有失败。
@@ -495,7 +494,7 @@ def build_parser():
                          help="起始月份（含边界月，可写 YYYY-MM-DD）")
     p_fetch.add_argument("--to", "--end", dest="end", metavar="YYYY-MM",
                          help="结束月份（含边界月，可写 YYYY-MM-DD）")
-    p_fetch.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径（默认 data/yuque_notes.db）")
+    p_fetch.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径（默认 ~/.yuque-notes-helper/data/yuque_notes.db）")
     p_fetch.add_argument("--interval", type=float, default=1.2,
                          metavar="秒", help="每页间隔秒数，勿低于 1（默认 1.2）")
     p_fetch.add_argument("--max-pages", type=int, default=None, metavar="页", help="最多抓多少页（每页 %d 条）" % DEFAULT_LIMIT)
@@ -516,7 +515,7 @@ def build_parser():
     p_export.add_argument("--from", "--start", dest="start", metavar="YYYY-MM", help="起始月份")
     p_export.add_argument("--to", "--end", dest="end", metavar="YYYY-MM", help="结束月份")
     p_export.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径")
-    p_export.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录", help="输出目录（默认 exports/）")
+    p_export.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录", help="输出目录（默认 ~/.yuque-notes-helper/exports/）")
     p_export.add_argument("--format", default="both", choices=("both", "html", "md"),
                           help="导出格式（默认 both：HTML + Markdown）")
     p_export.add_argument("--full", action="store_true",
@@ -564,7 +563,7 @@ def build_parser():
     p_sync.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录",
                         help="导出目录（默认 exports/）")
     p_sync.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
-                        help="sqlite 路径（默认 data/yuque_notes.db）")
+                        help="sqlite 路径（默认 ~/.yuque-notes-helper/data/yuque_notes.db）")
     p_sync.add_argument("--interval", type=float, default=1.2, metavar="秒",
                         help="抓取/上传的请求间隔秒数，勿低于 1（默认 1.2）")
     p_sync.add_argument("--max-pages", type=int, default=None, metavar="页",
@@ -588,7 +587,7 @@ def build_parser():
     p_status = sub.add_parser("status", aliases=["stats"], help="查看数据库统计与登录态（同 stats）",
                               description="查看本地库条数、带标签数、最近月份与登录态")
     p_status.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
-                          help="sqlite 路径（默认 data/yuque_notes.db）")
+                          help="sqlite 路径（默认 ~/.yuque-notes-helper/data/yuque_notes.db）")
     p_status.set_defaults(func=cmd_status)
 
     p_fjs = sub.add_parser("fetch-js", help="输出浏览器控制台手动抓取用的 JS（应急备用）",

@@ -4,7 +4,7 @@
 语雀小记工具 · 共享基础模块
 ============================
 
-被 yuque_notes.py（导出 / 统计 / CLI）与 fetch_notes.py（抓取）共同引用，
+被包内 cli.py、export.py、fetch.py 共同引用，
 集中存放路径常量、时区、月份工具、单页抓取 JS 与数据库读写，
 避免两个模块各维护一份相同实现。
 
@@ -14,15 +14,17 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 
 # ---------- 路径默认值 ----------
 
-# 本文件位于 <项目根>/yuque_notes_helper/ 下，项目根目录取上一级，保证 data/exports 位置不变
-TOOL_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_DB = TOOL_DIR / "data" / "yuque_notes.db"
-DEFAULT_OUT = TOOL_DIR / "exports"
-DEFAULT_LOG = TOOL_DIR / "data" / "SYNC_LOG.md"
+# 默认数据目录：固定在用户主目录下，与代码/包安装位置解耦（pipx 隔离安装时不会写进 venv）
+# 可用环境变量 YUQUE_NOTES_HOME 整体指定数据根目录
+DATA_HOME = Path(os.environ.get("YUQUE_NOTES_HOME") or str(Path.home() / ".yuque-notes-helper")).expanduser()
+DEFAULT_DB = DATA_HOME / "data" / "yuque_notes.db"
+DEFAULT_OUT = DATA_HOME / "exports"
+DEFAULT_LOG = DATA_HOME / "data" / "SYNC_LOG.md"
 
 CST = timezone(timedelta(hours=8))
 
@@ -272,7 +274,7 @@ def backup_database(db_path=None, keep=3):
 
     - 使用 sqlite3 在线备份 API，WAL 模式下也能拷出完整一致的快照；
     - 数据库不存在、为空文件、或 notes 表还没有数据时不备份（避免空库顶掉好快照）；
-    - 备份存放在数据库同级的 backups/ 目录（data/backups/，已被 gitignore）。
+    - 备份存放在数据库同级的 backups/ 目录（默认 ~/.yuque-notes-helper/data/backups/）。
     返回：备份文件 Path，未备份时返回 None。
     """
     import sqlite3

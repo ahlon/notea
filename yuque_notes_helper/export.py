@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .common import (
-    CST, DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_OUT, TOOL_DIR,
+    CST, DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_OUT,
     build_page_js, describe_period, month_label, normalize_month,
     now_cst, parse_ts,
 )
