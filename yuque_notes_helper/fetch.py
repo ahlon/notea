@@ -11,20 +11,19 @@
 典型调用方式（豆包工作模式中执行）：
 
     import sys
-    sys.path.insert(0, "<工具目录绝对路径>")
-    import fetch_notes
+    from yuque_notes_helper import fetch
 
     # 全量抓取
-    fetch_notes.fetch_all(bu)
+    fetch.fetch_all(bu)
 
     # 只抓 2026 年 1-6 月（按创建时间，含两端月份）
-    fetch_notes.fetch_all(bu, start="2026-01", end="2026-06")
+    fetch.fetch_all(bu, start="2026-01", end="2026-06")
 
     # 只抓 2025 年 3 月
-    fetch_notes.fetch_all(bu, start="2025-03", end="2025-03")
+    fetch.fetch_all(bu, start="2025-03", end="2025-03")
 
     # 之后生成 HTML
-    #   python3 core/yuque_notes.py export --from 2026-01 --to 2026-06
+    #   yuque-notes export --from 2026-01 --to 2026-06
 
 抓取策略：
   - limit=20（语雀 API 上限），每页间隔 ≥1 秒，避免 IP 限流
@@ -37,7 +36,7 @@
         后面的页不可能再命中）
       * 入库前再按 created_at 本地过滤，保证只写区间内的小记
 
-数据表结构与路径常量见 yuque_common.py。
+数据表结构与路径常量见同包 common.py。
 """
 import json
 import time
@@ -45,7 +44,7 @@ from pathlib import Path
 
 from .common import (
     API_BASE, DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_ORDER,
-    REQUEST_INTERVAL, append_sync_log, build_page_js, db_snapshot, init_db,
+    REQUEST_INTERVAL, append_sync_log, backup_database, build_page_js, db_snapshot, init_db,
     month_label, describe_period, month_range_utc, normalize_month, parse_ts, save_notes,
 )
 
@@ -101,7 +100,7 @@ def _in_range(note, lo, hi):
 
 def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
               interval=REQUEST_INTERVAL, verbose=True, auto_save=True,
-              start=None, end=None, fast=None, incremental=False):
+              start=None, end=None, fast=None, incremental=False, backup=True):
     """
     循环抓取小记并写入 sqlite；可选只抓指定时间段。
 
@@ -120,6 +119,7 @@ def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
                              日常同步用这个，通常几秒到几十秒
                      False = 翻完所有页，可补回历史漏抓的数据
                      指定 start/end 时以时间段为准，incremental 不生效
+      backup       写入前是否自动备份本地数据库到 data/backups/（默认 True，滚动留 3 份）
       fast         已废弃，保留仅为兼容旧调用：语雀只接受 order=content_updated_at，
                      传 created_at 会 422，因此提前停止改由 updated_at 判断
 
@@ -143,6 +143,10 @@ def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
     lo, hi = month_range_utc(start_m, end_m)
     ranged = bool(start_m or end_m)
 
+    if backup and auto_save:
+        bpath = backup_database(db_path, keep=3)
+        if bpath and verbose:
+            print("已备份本地数据库：%s" % bpath)
     conn = init_db(db_path)
     before_ids = {r[0] for r in conn.execute("SELECT id FROM notes")}
     seen_ids = set()
@@ -302,18 +306,3 @@ def fetch_range(bu, start=None, end=None, **kwargs):
     fetch_range(bu, end="2024-12")
     """
     return fetch_all(bu, start=start, end=end, **kwargs)
-
-
-# ---------- 命令行说明 ----------
-
-def main():
-    print(__doc__)
-    print("当前默认数据库: %s" % DEFAULT_DB)
-    print()
-    print("本模块不能在纯命令行下抓取（需要浏览器登录态）。")
-    print("在豆包工作模式中执行 fetch_all(bu, start=..., end=...)，")
-    print("或参考 README.md 的「抓取数据」章节。")
-
-
-if __name__ == "__main__":
-    main()

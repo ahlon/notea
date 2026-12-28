@@ -49,6 +49,7 @@ yuque-notes-helper/
 ├── data/               # 本地运行数据（.gitignore 已排除）
 │   ├── yuque_notes.db  # sqlite 主库（notes + uploads + export_state）
 │   ├── SYNC_LOG.md     # 抓取时间线：每次 fetch 自动追加一行
+│   ├── backups/        # fetch 前自动备份的 sqlite 快照（滚动保留最近 3 份）
 │   └── legacy_json/    # 早期手动抓取的 JSON 中间快照归档（代码已不再读写）
 ├── exports/            # 按月 HTML + Markdown（.gitignore 已排除）
 │   ├── 00-索引.html     # 总索引，按年份分组
@@ -376,7 +377,7 @@ yuque-notes upload --full                           # 全量重传（= --mode fu
 按顺序找，第一个命中就用：
 
 1. 环境变量 `YUQUE_TOKEN`
-2. `~/.yuque-notes-helper/token`（一行纯文本）
+2. `~/.yuque-notes-helper/token`（一行纯文本；已独立存放，权限 600，不依赖 yuque skill 目录）
 3. `~/.agents/skills/yuque/.env` 里的 `TOKEN` / `YUQUE_TOKEN`（既有配置，直接复用）
 
 **参数**
@@ -506,6 +507,21 @@ yuque-notes stats
 
 输出：总条数、有内容条数、带标签条数、时间范围、数据库路径。
 
+## 本地数据库备份与恢复
+
+每次执行 `fetch`（包括 `sync` 里的抓取步骤）在真正写库前，会自动把当前 sqlite 备份到 `data/backups/`：
+
+- 使用 sqlite3 在线备份接口生成完整快照，滚动保留**最近 3 份**，更早的自动清理；
+- 新库、空库（0 条数据）不备份，避免空快照顶掉有效备份；
+- 如某次只想抓取不想生成快照，加 `--no-backup` 跳过。
+
+万一本地库被写坏或误删，关闭工具后用任意一份快照恢复：
+
+```bash
+cp data/backups/yuque_notes-最新时间戳.db data/yuque_notes.db
+yuque-notes status
+```
+
 ## 命令速查
 
 
@@ -597,6 +613,7 @@ python3 -m playwright install chromium
 
 ## 更新记录
 
+* **2026-12-28** 收尾增强（v0.4.1）：上传 Token 独立保存到 `~/.yuque-notes-helper/token`（权限 600），不再依赖 `~/.agents/skills/yuque/.env`；`fetch`（含 `sync`）写库前自动备份 sqlite 到 `data/backups/`（滚动保留 3 份，新增 `--no-backup` 开关）；清理 `fetch.py` 残留的旧独立说明入口与过时模块名注释。
 * **2026-12-27** 标准化 CLI 与包结构（v0.4.0）：改为标准 Python 包 `yuque_notes_helper/`（`__main__.py` 支持 `python3 -m`，包内统一相对导入），新增 `pyproject.toml` 与 `console_scripts` 全局命令 `yuque-notes`；所有子命令与参数收敛到 `cli.py` 一处定义（`export.py` 改为纯函数 `export_notes`），根目录 `yuque_sync.py` 只保留薄转发壳；恢复标准 `-h/--help` 与 `--version`，非法月份参数改为干净报错退出码 1（不再打印 traceback）；`stats` 并入 `status`（保留 `stats` 别名），`fetch-js` 并入主入口。
 * **2026-12-27** 目录整理：根目录只保留主入口 `yuque-notes`（兼容入口 `yuque_sync.py`） 一个代码文件，`fetch_notes.py`、`yuque_notes.py`、`yuque_common.py`、`yuque_api.py`、`upload_notes.py` 五个模块统一收进 `core/` 包。`TOOL_DIR` 改为项目根目录，`data/`、`exports/` 位置不变；`SYNC_LOG.md` 移入 `data/`（不再进 git 仓库），早期 `data/fetched_*.json` 中间快照归档到 `data/legacy_json/`。直接跑导出子模块的命令相应改为 `yuque-notes ...`，其余命令用法不变。
 

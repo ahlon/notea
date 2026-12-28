@@ -224,6 +224,7 @@ def cmd_fetch(args):
                 max_pages=args.max_pages,
                 start_offset=args.offset,
                 incremental=not args.full,
+                backup=not getattr(args, "no_backup", False),
             )
         except Exception as exc:
             print("同步中断：%s" % exc)
@@ -370,6 +371,7 @@ def cmd_sync(args):
         login_wait=args.login_wait,
         full=bool(args.full and not (start or end)),
         interval=args.interval, max_pages=args.max_pages, offset=0,
+        no_backup=getattr(args, "no_backup", False),
     )
     rc = cmd_fetch(fetch_args)
     if rc != 0:
@@ -505,6 +507,8 @@ def build_parser():
                          help="登录失效时只提示，不自动弹出登录窗口")
     p_fetch.add_argument("--login-wait", type=int, default=300,
                          metavar="秒", help="自动登录最长等待秒数（默认 300）")
+    p_fetch.add_argument("--no-backup", action="store_true",
+                         help="本次抓取不备份本地数据库（默认写入前备份到 data/backups/，滚动保留 3 份）")
     p_fetch.set_defaults(func=cmd_fetch)
 
     p_export = sub.add_parser("export", help="从 sqlite 生成按月 HTML + Markdown",
@@ -577,6 +581,8 @@ def build_parser():
                         help="抓取登录失效时只提示，不自动弹出登录窗口")
     p_sync.add_argument("--login-wait", type=int, default=300, metavar="秒",
                         help="自动登录最长等待秒数（默认 300）")
+    p_sync.add_argument("--no-backup", action="store_true",
+                         help="抓取步骤前不备份本地数据库（默认备份到 data/backups/）")
     p_sync.set_defaults(func=cmd_sync)
 
     p_status = sub.add_parser("status", aliases=["stats"], help="查看数据库统计与登录态（同 stats）",

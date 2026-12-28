@@ -265,3 +265,53 @@ def append_sync_log(time_text="", mode="-", scanned=0, added=0,
         return True
     except Exception:
         return False
+
+
+def backup_database(db_path=None, keep=3):
+    """在写库前备份本地 sqlite，滚动保留最近 keep 份。
+
+    - 使用 sqlite3 在线备份 API，WAL 模式下也能拷出完整一致的快照；
+    - 数据库不存在、为空文件、或 notes 表还没有数据时不备份（避免空库顶掉好快照）；
+    - 备份存放在数据库同级的 backups/ 目录（data/backups/，已被 gitignore）。
+    返回：备份文件 Path，未备份时返回 None。
+    """
+    import sqlite3
+    from datetime import datetime as _dt
+
+    db = Path(db_path) if db_path else DEFAULT_DB
+    if not db.exists() or db.stat().st_size == 0:
+        return None
+
+    src = sqlite3.connect(str(db))
+    try:
+        tables = {r[0] for r in src.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "notes" not in tables:
+            return None
+        n = src.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+        if n == 0:
+            return None
+
+        bdir = db.parent / "backups"
+        bdir.mkdir(parents=True, exist_ok=True)
+        dest = bdir / ("yuque_notes-%s.db" % _dt.now().strftime("%Y%m%d-%H%M%S"))
+        seq = 1
+        while dest.exists():
+            dest = bdir / ("yuque_notes-%s-%d.db" % (_dt.now().strftime("%Y%m%d-%H%M%S"), seq))
+            seq += 1
+        dst = sqlite3.connect(str(dest))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+    # 滚动清理：按修改时间保留最新 keep 份
+    snaps = sorted(bdir.glob("*.db"), key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+    for old in snaps[max(1, int(keep)):]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return dest
