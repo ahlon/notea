@@ -20,7 +20,6 @@
 共享基础在同包的 common.py，由 cli.py 统一调度。
 """
 import argparse
-import hashlib
 import html
 import json
 import re
@@ -1050,6 +1049,7 @@ def export_notes(db_path, out_dir, start=None, end=None, fmt="both", full=False)
     fingerprints = {}
     for mk, notes in months.items():
         stamps = [n["updated_at"] for n in notes if n["updated_at"]]
+        import hashlib
         digest = hashlib.sha256()
         for n in sorted(notes, key=lambda x: (x["created_at"], x["id"] or 0)):
             digest.update(("%s|%s|%s|%s\n" % (

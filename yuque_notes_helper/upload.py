@@ -22,7 +22,6 @@
     from yuque_notes_helper import upload
     stats = upload.upload_all("ahlon/vle8dq", "exports")
 """
-import hashlib
 import re
 import sqlite3
 from datetime import datetime, timezone, timedelta
@@ -54,6 +53,7 @@ def _now():
 
 
 def _hash(text):
+    import hashlib
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

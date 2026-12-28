@@ -8,12 +8,16 @@
   yuque-notes <子命令>                 # 全局命令（推荐）
   python3 -m yuque_notes_helper ...    # 模块方式运行（源码目录下）
 
-子命令：login / fetch / export / upload / sync / status(别名 stats) / fetch-js / help
+交互模式：直接运行 yuque-notes（终端下）或 yuque-notes repl 进入
+子命令：login / fetch / export / upload / sync / status(别名 stats) / fetch-js / repl / help
 退出码：0 成功；1 参数错误；2 未登录或缺少 token；3 接口异常（含 429）或上传有失败。
 """
 
 import argparse
 import json
+import shlex
+import signal
+import subprocess
 import os
 import sys
 import time
@@ -605,16 +609,227 @@ def build_parser():
     p_help.add_argument("topic", nargs="?", metavar="命令", help="命令名，如 fetch")
     p_help.set_defaults(func=cmd_help)
 
+    p_repl = sub.add_parser("repl", help="进入交互模式（REPL），连续输入子命令执行",
+                            description="进入交互式会话：支持历史记录（↑/↓）、Tab 补全、Ctrl+C 中断当前命令")
+    p_repl.set_defaults(func=cmd_repl)
+
     SUB_HELP.clear()
-    for name in ("login", "fetch", "export", "upload", "sync", "status", "stats", "fetch-js", "help"):
+    for name in ("login", "fetch", "export", "upload", "sync", "status", "stats", "fetch-js", "help", "repl"):
         SUB_HELP[name] = sub.choices[name]
     return p
 
 
+# ---------- 交互模式（REPL） ----------
+
+REPL_BANNER = """语雀小记交互模式（v%(version)s）
+直接输入子命令即可连续执行，例如：status、sync、fetch --from 2026-11、upload --dry-run
+输入 help 查看全部命令，help <命令> 看参数；输入 exit / quit 或按 Ctrl+D 退出。"""
+
+REPL_EXIT_WORDS = {"exit", "quit", "q", ":q", "bye"}
+
+
+def _repl_completer_options():
+    """构建 Tab 补全映射：子命令名 -> 该子命令支持的选项列表"""
+    try:
+        parser = build_parser()
+    except Exception:
+        return {}
+    mapping = {}
+    for name, sp in parser._subparsers._group_actions[0].choices.items():
+        opts = sorted(k for k in sp._option_string_actions if k.startswith("--"))
+        mapping.setdefault(name, opts)
+    return mapping
+
+
+def _run_subprocess_command(tokens):
+    """在独立进程组的子进程中运行子命令；Ctrl+C 由主进程转发整组信号，超时整组强杀。"""
+    import signal
+    cmdline = [sys.executable, "-m", "yuque_notes_helper"] + tokens
+    try:
+        proc = subprocess.Popen(cmdline, stdin=subprocess.DEVNULL, start_new_session=True)
+    except Exception as exc:
+        print("启动子命令失败：%s" % exc, file=sys.stderr)
+        return 3
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        # 通知子进程组（含 node driver / Chromium）优雅中断，3 秒未退则整组强杀
+        try:
+            os.killpg(proc.pid, signal.SIGINT)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                proc.kill()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        print("\n已中断当前命令（已写入的数据保留），回到交互提示符。")
+        return 130
+
+
+def _run_inline_command(tokens):
+    """在 REPL 进程内直接执行轻量子命令（status/export/help 等）。"""
+    try:
+        return main(tokens)
+    except SystemExit as exc:
+        # argparse 的 -h / --help（code 0）或参数错误（code 2）只结束本条命令，不结束会话
+        code = exc.code or 0
+        if code:
+            print("[命令退出码 %d]" % code)
+        return 0
+    except KeyboardInterrupt:
+        print("\n已中断当前命令，回到交互提示符。")
+        return 130
+    except Exception as exc:
+        print("执行出错：%s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        return 1
+
+
+def run_repl():
+    """交互式命令循环：支持历史记录、Tab 补全、Ctrl+C 中断当前命令而不退出会话。"""
+    try:
+        import readline
+    except ImportError:
+        readline = None
+
+    data_home = DEFAULT_DB.parent.parent
+    hist_file = data_home / "history"
+    option_map = _repl_completer_options()
+    sub_names = sorted(set(list(option_map.keys()) + ["help", "exit", "quit"]))
+
+    def _complete(text, state):
+        try:
+            buf = readline.get_line_buffer() if readline else ""
+        except Exception:
+            buf = ""
+        stripped = buf.lstrip()
+        # 行首（或仅 yuque-notes 前缀后）补子命令，其余位置补选项
+        prefix_parts = stripped.split()
+        first_word_only = (not prefix_parts) or (
+            len(prefix_parts) == 1 and not stripped.endswith(" ")
+        )
+        if first_word_only and text != "yuque-notes":
+            candidates = [c for c in sub_names if c.startswith(text)]
+        else:
+            cmd_name = prefix_parts[0] if prefix_parts else ""
+            opts = option_map.get(cmd_name, [])
+            candidates = [c for c in opts if c.startswith(text)] if text else opts
+        try:
+            return candidates[state]
+        except IndexError:
+            return None
+
+    if readline:
+        try:
+            data_home.mkdir(parents=True, exist_ok=True)
+            if hist_file.exists():
+                readline.read_history_file(str(hist_file))
+            readline.set_history_length(500)
+            readline.set_completer_delims(" \t\n")
+            readline.set_completer(_complete)
+            readline.parse_and_bind("tab: complete")
+        except Exception:
+            pass
+
+    print(REPL_BANNER % {"version": __version__})
+
+    while True:
+        try:
+            raw = input("\nyuque-notes> ")
+        except KeyboardInterrupt:
+            # 输入提示符处 Ctrl+C：不退出会话
+            print("\n（输入 exit 或按 Ctrl+D 退出）")
+            continue
+        except EOFError:
+            print("\n再见。")
+            break
+
+        line = raw.strip()
+        if not line:
+            continue
+
+        if line.startswith("!"):
+            # ! 前缀直接执行 shell 命令（如 !ls -l）
+            import subprocess
+            try:
+                subprocess.call(line[1:].strip(), shell=True)
+            except KeyboardInterrupt:
+                print("\n已中断 shell 命令。")
+            continue
+
+        try:
+            tokens = shlex.split(line, posix=True)
+        except ValueError as exc:
+            print("输入解析失败（检查引号是否闭合）：%s" % exc, file=sys.stderr)
+            continue
+        if not tokens:
+            continue
+
+        # 兼容直接粘贴整行 `yuque-notes sync ...` 的习惯写法
+        if tokens[0] == "yuque-notes":
+            tokens = tokens[1:]
+            if not tokens:
+                continue
+
+        cmd = tokens[0]
+        if cmd in REPL_EXIT_WORDS and len(tokens) == 1:
+            print("再见。")
+            break
+        if cmd == "?":
+            tokens = ["help"] + tokens[1:]
+        if tokens[0] == "repl":
+            print("当前已在交互模式中。")
+            continue
+
+        # 会启动浏览器或发上传请求的耗时子命令放到独立子进程执行：
+        # 1) Playwright 管道状态与 REPL 主进程完全隔离；
+        # 2) Ctrl+C 可随时打断并干净回收子进程，不会把会话卡死或污染 readline。
+        if tokens[0] in ("fetch", "sync", "upload", "login"):
+            rc = _run_subprocess_command(tokens)
+        else:
+            rc = _run_inline_command(tokens)
+        if rc:
+            print("[命令退出码 %d]" % rc)
+
+    if readline:
+        try:
+            readline.write_history_file(str(hist_file))
+        except Exception:
+            pass
+    return 0
+
+
+def cmd_repl(args):
+    return run_repl()
+
+
 def main(argv=None):
+    """公共入口：统一处理 Ctrl+C（返回退出码 130，不打印 traceback）并确保信号未被屏蔽。"""
+    try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})
+    except Exception:
+        pass
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print("\n已中断（用户取消）。", file=sys.stderr)
+        return 130
+
+
+def _main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "command", None):
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return run_repl()
         parser.print_help()
         return 0
     try:

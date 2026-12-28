@@ -41,6 +41,31 @@ python3 -m yuque_notes_helper sync  # 备用：在源码仓库目录下用模块
 子命令：`login` / `fetch` / `export` / `upload` / `sync` / `status`（别名 `stats`）/ `fetch-js` / `help`。
 所有子命令支持标准 `-h` / `--help`，顶层支持 `--version` 和无参帮助。退出码：`0` 成功，`1` 业务参数或运行前错误（argparse 语法解析错误为 `2`），`2` 未登录或缺少 token，`3` 接口异常（含 429）或上传有失败篇目。
 
+### 3. 交互模式（REPL）
+
+日常也可以进入交互会话连续操作，不用反复敲 `yuque-notes` 前缀：
+
+- **进入方式**：在终端里直接敲 `yuque-notes`（不带参数），或显式敲 `yuque-notes repl`。
+  - 在脚本、管道等非交互环境中不带参数运行时，仍打印总览帮助并退出，不会卡住等待输入。
+- **会话内直接输入子命令和参数**，和命令行完全一致：
+
+  ```
+  yuque-notes> status
+  yuque-notes> sync
+  yuque-notes> fetch --from 2026-11
+  yuque-notes> upload --dry-run
+  yuque-notes> help export
+  ```
+
+- **实用交互能力**：
+  - `↑` / `↓` 翻阅历史命令，历史保存在 `~/.yuque-notes-helper/history`（最多 500 条，下次进入自动加载）；
+  - `Tab` 自动补全子命令名和 `--选项`；
+  - 兼容直接粘贴整行带前缀的命令（如粘贴 `yuque-notes sync` 会自动剥掉 `yuque-notes`）；
+  - `help` 或 `?` 看帮助，`help <子命令>` 或 `<子命令> -h` 看参数；
+  - `!命令` 直接执行 shell 命令（如 `!ls -lh`）；
+  - 输入 `exit` / `quit` / `q` 或按 `Ctrl+D` 退出。
+- **中断与隔离**：`fetch` / `sync` / `upload` / `login` 等涉及浏览器或网络写入的命令会在独立子进程中运行；任何时候按 `Ctrl+C` 都只会中断当前这一条命令（已写入的数据保留，返回退出码 130），随后继续回到提示符，不会把整个交互会话卡死。所有命令在 `Ctrl+C` 时统一只输出简短提示，不打印 Python traceback。
+
 ## 目录与数据位置
 
 仓库里只放代码与打包配置（**不再存放数据库和导出文件**）：
@@ -66,6 +91,7 @@ yuque-notes-helper/
 ```
 ~/.yuque-notes-helper/
 ├── token               # 语雀 OpenAPI Token（权限 600）
+├── history             # REPL 交互模式的历史命令记录
 ├── profile/            # Playwright 浏览器持久化登录态
 ├── data/
 │   ├── yuque_notes.db  # sqlite 主库（notes + uploads + export_state）
@@ -527,7 +553,7 @@ yuque-notes status
 | `yuque-notes upload --dry-run`                    | 看哪些月份需要上传     |
 | `yuque-notes upload`                              | 增量上传到语雀知识库    |
 | `yuque-notes status`                              | 看库内条数与登录态        |
-| `yuque-notes`                                     | 不带参数：完整帮助        |
+| `yuque-notes`（终端下不带参数） / `yuque-notes repl`          | 进入交互模式（REPL）        |
 | `yuque-notes help fetch`                          | 看某个命令的全部参数       |
 | `yuque-notes export`                             | 生成全部月份 HTML + 索引 |
 | `yuque-notes export --from 2026-01 --to 2026-06` | 只导出区间（含两端）       |
@@ -600,6 +626,7 @@ python3 -m playwright install chromium
 
 ## 更新记录
 
+* **2026-12-29** 新增交互模式（REPL）并优化启动与中断体验（v0.6.0）：终端下直接运行 `yuque-notes` 或 `yuque-notes repl` 进入交互会话（支持历史持久化、Tab 补全、`?` 帮助、`!` shell 命令、粘贴带前缀命令自动识别）；浏览器/上传类命令在独立进程组子进程运行，Ctrl+C 随时中断当前命令而不退出会话（退出码 130，无 traceback）；将 `urllib.request` 和 `hashlib` 改为按需懒加载，工具启动耗时从约 6-7 秒降至约 2 秒。
 * **2026-12-29** 彻底转为 pipx 独立 CLI 工具（v0.5.0）：改用 `pipx install --editable` 安装到隔离虚拟环境，全局命令位于 `~/.local/bin/yuque-notes`；删除根目录兼容脚本 `yuque_sync.py`；默认数据与导出目录从「项目根目录」改为固定的用户数据目录 `~/.yuque-notes-helper/`（支持 `YUQUE_NOTES_HOME` 覆盖），代码仓库挪动或重装都不再影响数据。
 * **2026-12-28** 收尾增强（v0.4.1）：上传 Token 独立保存到 `~/.yuque-notes-helper/token`（权限 600），不再依赖 `~/.agents/skills/yuque/.env`；`fetch`（含 `sync`）写库前自动备份 sqlite 到 `data/backups/`（滚动保留 3 份，新增 `--no-backup` 开关）；清理 `fetch.py` 残留的旧独立说明入口与过时模块名注释。
 * **2026-12-27** 标准化 CLI 与包结构（v0.4.0）：改为标准 Python 包 `yuque_notes_helper/`（`__main__.py` 支持 `python3 -m`，包内统一相对导入），新增 `pyproject.toml` 与 `console_scripts` 全局命令 `yuque-notes`；所有子命令与参数收敛到 `cli.py` 一处定义（`export.py` 改为纯函数 `export_notes`），根目录 `yuque_sync.py` 只保留薄转发壳；恢复标准 `-h/--help` 与 `--version`，非法月份参数改为干净报错退出码 1（不再打印 traceback）；`stats` 并入 `status`（保留 `stats` 别名），`fetch-js` 并入主入口。

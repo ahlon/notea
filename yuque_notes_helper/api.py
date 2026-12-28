@@ -19,8 +19,6 @@ import json
 import os
 import re
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 API_ROOT = "https://www.yuque.com/api/v2"
@@ -71,6 +69,10 @@ def _throttle(interval):
 
 
 def api(method, path, body=None, token=None, interval=1.0, timeout=90):
+
+    # 懒加载 urllib：macOS 顶层 import 会同步读系统代理导致启动卡 3-6 秒，仅真正发请求时才加载
+    import urllib.error
+    import urllib.request
     """调用一个 v2 接口，返回 JSON 的 data 部分"""
     token = token or load_token()
     if not token:
