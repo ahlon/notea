@@ -14,8 +14,8 @@
   fetch-js 输出单页抓取的浏览器端 JS（应急手动执行用）
 
 用法示例：
-  from yuque_notes_helper import export
-  export.export_notes("data/yuque_notes.db", "exports")
+  from notea import export
+  export.export_notes("data/notea.db", "exports")
 
 共享基础在同包的 common.py，由 cli.py 统一调度。
 """

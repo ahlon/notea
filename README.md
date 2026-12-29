@@ -1,6 +1,6 @@
-# 语雀小记导出工具
+# notea
 
-把语雀「小记」抓取到本地 sqlite，按月生成 HTML + Markdown，还能增量回传到语雀知识库。日常一条全局命令 `yuque-notes sync` 跑完全流程（也兼容 `python3 -m yuque_notes_helper` 和 `yuque-notes`）。
+把语雀「小记」抓取到本地 sqlite，按月生成 HTML + Markdown，还能增量回传到语雀知识库。日常一条全局命令 `notea sync` 跑完全流程（也兼容 `python3 -m notea` 和 `notea`）。
 
 
 
@@ -8,11 +8,11 @@
 
 * 存储：单文件 sqlite，字段与语雀原始结构对应，可直接用 SQL /pandas/ AI 处理
 
-* 导出：每月一个 HTML，按年份放进 `~/.yuque-notes-helper/exports/yyyy/`，文件名 `小记｜yyyy年MM月.html`，格式已从语雀 lake 清洗为标准 HTML
+* 导出：每月一个 HTML，按年份放进 `~/.notea/exports/yyyy/`，文件名 `小记｜yyyy年MM月.html`，格式已从语雀 lake 清洗为标准 HTML
 
 ## 安装与调用（pipx 隔离 CLI）
 
-本工具按**标准 Python CLI 工具**分发：代码安装与用户数据彻底分离。推荐使用 `pipx` 安装到独立虚拟环境，全局命令落在 `~/.local/bin/yuque-notes`（需已在 PATH 中），不依赖 pyenv 或仓库所在位置，也不需要根目录的兼容脚本。
+本工具按**标准 Python CLI 工具**分发：代码安装与用户数据彻底分离。推荐使用 `pipx` 安装到独立虚拟环境，全局命令落在 `~/.local/bin/notea`（需已在 PATH 中），不依赖 pyenv 或仓库所在位置，也不需要根目录的兼容脚本。
 
 ### 1. 安装
 
@@ -22,20 +22,20 @@ pipx install --python ~/.pyenv/versions/3.12.3/bin/python3 --editable .
 # 若不想用 pyenv 的 3.12，也可直接：pipx install --editable .
 
 # 安装或升级 playwright 后，确保对应版本的 Chromium 驱动已下载
-~/.local/pipx/venvs/yuque-notes-helper/bin/python -m playwright install chromium
+~/.local/pipx/venvs/notea/bin/python -m playwright install chromium
 ```
 
-正式使用（非开发模式）也可以 `pipx install .`，更新代码后执行 `pipx upgrade yuque-notes-helper` 或 `pipx reinstall --editable .`。
+正式使用（非开发模式）也可以 `pipx install .`，更新代码后执行 `pipx upgrade notea` 或 `pipx reinstall --editable .`。
 
 ### 2. 日常使用
 
 装好后在**任意目录**直接敲：
 
 ```bash
-yuque-notes login                   # 首次使用：弹出浏览器扫码登录
-yuque-notes sync                    # 一键增量：抓 → 导 → 传
-yuque-notes --help                  # 查看全部子命令
-python3 -m yuque_notes_helper sync  # 备用：在源码仓库目录下用模块方式运行
+notea login                   # 首次使用：弹出浏览器扫码登录
+notea sync                    # 一键增量：抓 → 导 → 传
+notea --help                  # 查看全部子命令
+python3 -m notea sync  # 备用：在源码仓库目录下用模块方式运行
 ```
 
 子命令：`login` / `fetch` / `export` / `upload` / `sync` / `status`（别名 `stats`）/ `fetch-js` / `help`。
@@ -43,7 +43,7 @@ python3 -m yuque_notes_helper sync  # 备用：在源码仓库目录下用模块
 
 ### 3. 交互模式（菜单选择 / REPL）
 
-不带子命令直接运行（或在任意目录敲 `yuque-notes repl`），默认进入**菜单选择模式**，不用记命令和参数：
+不带子命令直接运行（或在任意目录敲 `notea repl`），默认进入**菜单选择模式**，不用记命令和参数：
 
 - **操作方式**：`↑` / `↓`（或 `k` / `j`）移动高亮，`回车` 确认，直接按**数字键**立即选中对应项；`q` / `Esc` 在主菜单退出、在二级菜单返回主菜单。
 - **主菜单**：一键同步 `sync`、抓取 `fetch`、导出 `export`、上传 `upload`、状态 `status`、登录 `login`、手动输入命令、帮助 `help`、退出。
@@ -51,7 +51,7 @@ python3 -m yuque_notes_helper sync  # 备用：在源码仓库目录下用模块
   - `sync`：增量同步、增量预览（`--dry-run`）、时间段同步（只需输入起始月/结束月，结束月回车表示至今）、全量同步、返回。
   - `fetch` / `upload`：同样支持增量、时间段（`upload` 也可只预览差异）与全量。
   - `export`：增量导出（按指纹只写变化月份）或全量重写。
-- **手动输入模式**：主菜单选「手动输入命令」可切回 `yuque-notes> ` 提示符直接敲子命令（支持 Tab 补全与历史记录）；输入 `menu`（或 `m`）回到选择菜单，`exit` 退出整个会话。
+- **手动输入模式**：主菜单选「手动输入命令」可切回 `notea> ` 提示符直接敲子命令（支持 Tab 补全与历史记录）；输入 `menu`（或 `m`）回到选择菜单，`exit` 退出整个会话。
 - **中断安全**：抓取/上传在菜单模式下以独立子进程执行，按 `Ctrl+C` 只中止当前这一条命令并自动清理浏览器，随后回到菜单，不会卡死会话。
 - 非交互终端（管道输入、重定向）会自动降级为「编号列表 + 输入序号或名称」，方便脚本化测试。
 
@@ -61,11 +61,11 @@ python3 -m yuque_notes_helper sync  # 备用：在源码仓库目录下用模块
 仓库里只放代码与打包配置（**不再存放数据库和导出文件**）：
 
 ```
-yuque-notes-helper/
-├── pyproject.toml      # 打包声明：[project.scripts] yuque-notes = yuque_notes_helper.cli:main
-├── yuque_notes_helper/ # Python 包（内部统一相对导入）
+notea/
+├── pyproject.toml      # 打包声明：[project.scripts] notea = notea.cli:main
+├── notea/ # Python 包（内部统一相对导入）
 │   ├── __init__.py     # 版本号 __version__
-│   ├── __main__.py     # 支持 python3 -m yuque_notes_helper
+│   ├── __main__.py     # 支持 python3 -m notea
 │   ├── cli.py          # 唯一 CLI 入口：参数解析、子命令分发、退出码
 │   ├── common.py       # 共享基础：路径常量、备份、月份/时间工具、建表与写库
 │   ├── fetch.py        # 抓取逻辑：浏览器会话中分页抓取 → sqlite
@@ -76,15 +76,15 @@ yuque-notes-helper/
 └── README.md
 ```
 
-所有个人数据统一存放在用户主目录下的 **`~/.yuque-notes-helper/`**，无论从哪个目录、哪种方式调用，读写的都是这一份数据：
+所有个人数据统一存放在用户主目录下的 **`~/.notea/`**，无论从哪个目录、哪种方式调用，读写的都是这一份数据：
 
 ```
-~/.yuque-notes-helper/
+~/.notea/
 ├── token               # 语雀 OpenAPI Token（权限 600）
 ├── history             # REPL 交互模式的历史命令记录
 ├── profile/            # Playwright 浏览器持久化登录态
 ├── data/
-│   ├── yuque_notes.db  # sqlite 主库（notes + uploads + export_state）
+│   ├── notea.db  # sqlite 主库（notes + uploads + export_state）
 │   ├── SYNC_LOG.md     # 抓取时间线日志
 │   ├── backups/        # fetch 前自动备份的 sqlite 快照（滚动保留最近 3 份）
 │   └── legacy_json/    # 早期手动抓取的 JSON 中间快照归档
@@ -96,43 +96,45 @@ yuque-notes-helper/
         └── 小记｜yyyy年MM月.md
 ```
 
-默认路径来自 `common.py` 的 `DATA_HOME`（`~/.yuque-notes-helper`）。如需整体更换数据根目录，设环境变量 `YUQUE_NOTES_HOME`；单次临时指定则用 `--db` / `--out` 参数。`~/.yuque-notes-helper/` 不在 git 仓库内，个人小记不会进入 GitHub。
+默认路径来自 `common.py` 的 `DATA_HOME`（`~/.notea`）。如需整体更换数据根目录，设环境变量 `NOTEA_HOME`；单次临时指定则用 `--db` / `--out` 参数。`~/.notea/` 不在 git 仓库内，个人小记不会进入 GitHub。
+
+上传/一键同步的目标知识库按 `--repo` 参数 → 环境变量 `NOTEA_REPO` → `~/.notea/config.json` 里的 `{"repo": "用户名/知识库"}` 顺序读取。上传 Token 放在 `~/.notea/token`（权限 `600`），也可用环境变量 `YUQUE_TOKEN`。
 
 包内模块单向依赖：`cli.py` 调用 `fetch.py` / `export.py` / `upload.py`，后两者依赖 `common.py`，上传经 `api.py` 访问语雀 OpenAPI。
 
 ## 环境要求
 
 * Python 3.10+（pipx 隔离环境内已装好 `playwright`，与其余依赖互不影响）
-* 浏览器驱动：首次安装或 pipx 环境内 playwright 版本变化后，用 `~/.local/pipx/venvs/yuque-notes-helper/bin/python -m playwright install chromium` 下载对应 Chromium
+* 浏览器驱动：首次安装或 pipx 环境内 playwright 版本变化后，用 `~/.local/pipx/venvs/notea/bin/python -m playwright install chromium` 下载对应 Chromium
 * 抓取与上传需要联网及相应登录态/Token；导出与查看 `status` 纯本地，不需要联网
 
 ## 一、抓取数据
 
-语雀小记没有公开 OpenAPI，只能带网页登录 cookie 调用内部接口。`yuque-notes` 用 Playwright 的持久化 profile 保存登录态：**本机登录一次，之后纯命令行增量同步**。
+语雀小记没有公开 OpenAPI，只能带网页登录 cookie 调用内部接口。`notea` 用 Playwright 的持久化 profile 保存登录态：**本机登录一次，之后纯命令行增量同步**。
 
 ### 1.0 命令行同步（推荐）
 
 一次性准备（首次使用或迁移数据目录后）：
 
 ```
-yuque-notes login              # 弹出浏览器，扫码登录语雀（登录态存到 ~/.yuque-notes-helper/profile）
+notea login              # 弹出浏览器，扫码登录语雀（登录态存到 ~/.notea/profile）
 ```
 
 
-登录态存在 `~/.yuque-notes-helper/profile`，只在本机，不会上传任何服务器。
+登录态存在 `~/.notea/profile`，只在本机，不会上传任何服务器。
 
-> **解释器要选对**：抓取依赖 playwright，得用装了它的那个 python。本机是 `~/.pyenv/shims/python3`（3.12.3），系统自带的 `python3` 可能没装。报 `ModuleNotFoundError: No module named 'playwright'` 时先 `~/.pyenv/shims/python3 -c "import playwright"` 确认一下，或者干脆 `alias yq='~/.pyenv/shims/yuque-notes'`。
+> **解释器要选对**：抓取依赖 playwright，得用装了它的那个 python。本机是 `~/.pyenv/shims/python3`（3.12.3），系统自带的 `python3` 可能没装。报 `ModuleNotFoundError: No module named 'playwright'` 时先 `~/.pyenv/shims/python3 -c "import playwright"` 确认一下，或者干脆 `alias yq='~/.pyenv/shims/notea'`。
 
 之后日常同步：
 
 ```
-yuque-notes fetch                              # 增量（默认）：遇到整页无变化就停
-yuque-notes fetch --full                       # 全量：翻完所有页，补历史漏抓
-yuque-notes fetch --from 2026-11               # 只抓 2026-11 至今
-yuque-notes fetch --from 2026-09 --to 2026-10  # 指定区间，含边界月
-yuque-notes export                             # 抓完导出 HTML + Markdown（只重写有变化的月份）
-yuque-notes upload                             # 再把 Markdown 增量传到语雀知识库
-yuque-notes status                             # 看库里多少条、最近几个月、登录态
+notea fetch                              # 增量（默认）：遇到整页无变化就停
+notea fetch --full                       # 全量：翻完所有页，补历史漏抓
+notea fetch --from 2026-11               # 只抓 2026-11 至今
+notea fetch --from 2026-09 --to 2026-10  # 指定区间，含边界月
+notea export                             # 抓完导出 HTML + Markdown（只重写有变化的月份）
+notea upload                             # 再把 Markdown 增量传到语雀知识库
+notea status                             # 看库里多少条、最近几个月、登录态
 ```
 
 **三种模式怎么选**
@@ -153,7 +155,7 @@ yuque-notes status                             # 看库里多少条、最近几�
 | --- | --- | --- |
 | `--full` | 关 | 全量模式，翻完所有页 |
 | `--from` / `--to` | 不限 | 按创建时间筛，格式 `YYYY-MM` 或 `YYYY-MM-DD`，边界月包含 |
-| `--db` | `~/.yuque-notes-helper/data/yuque_notes.db` | 目标数据库 |
+| `--db` | `~/.notea/data/notea.db` | 目标数据库 |
 | `--interval` | `1.2` | 每页间隔秒数，**不要低于 1** |
 | `--max-pages` | 不限 | 最多抓几页（每页 20 条） |
 | `--offset` | `0` | 起始 offset，断点续跑用 |
@@ -168,11 +170,11 @@ yuque-notes status                             # 看库里多少条、最近几�
 直接不带参数跑，会把所有命令和每个命令的全部参数列出来：
 
 ```
-yuque-notes           # 完整说明（命令 + 全部参数 + 常用示例）
-yuque-notes help      # 同上
-yuque-notes help fetch   # 只看 fetch 的参数
-yuque-notes fetch -h     # 等价的传统写法
-yuque-notes -h           # 同上，看总览
+notea           # 完整说明（命令 + 全部参数 + 常用示例）
+notea help      # 同上
+notea help fetch   # 只看 fetch 的参数
+notea fetch -h     # 等价的传统写法
+notea -h           # 同上，看总览
 ```
 
 帮助内容是从参数定义自动生成的，改代码不会出现文档和实际参数对不上的情况。
@@ -185,10 +187,10 @@ yuque-notes -h           # 同上，看总览
 一条命令依次跑完 `fetch → export → upload`，哪一步失败就停在哪一步，不会拿着旧数据接着传：
 
 ```
-yuque-notes sync                                 # 增量：抓新 → 导变化月份 → 传变化月份
-yuque-notes sync --from 2026-11                  # 时间段：只抓/只传 2026-11 至今
-yuque-notes sync --from 2026-11 --to 2026-11     # 时间段：只处理 2026年11月
-yuque-notes sync --full                          # 全量：全量抓 → 全量重写导出 → 全量重传
+notea sync                                 # 增量：抓新 → 导变化月份 → 传变化月份
+notea sync --from 2026-11                  # 时间段：只抓/只传 2026-11 至今
+notea sync --from 2026-11 --to 2026-11     # 时间段：只处理 2026年11月
+notea sync --full                          # 全量：全量抓 → 全量重写导出 → 全量重传
 ```
 
 三个模式各自做了什么：
@@ -227,7 +229,7 @@ yuque-notes sync --full                          # 全量：全量抓 → 全量
 
 `fetch_notes.fetch_all()` 的第一个参数是一个「会话对象」，只要它提供 `js(code)` 方法（在已登录的小记页面上下文执行 JS 并返回字符串）即可。也可直接让豆包助手帮你抓：
 
-> 帮我更新语雀小记数据，用 yuque-notes-helper 抓 2026-01 到 2026-06
+> 帮我更新语雀小记数据，用 notea 抓 2026-01 到 2026-06
 
 助手会打开 [https://www.yuque.com/dashboard/notes](https://www.yuque.com/dashboard/notes) 确认登录态，然后调用：
 
@@ -271,7 +273,7 @@ fetch_notes.fetch_range(bu, "2026-01", "2026-06")          # 语义化等价写�
 | `interval`     | `1.2`                 | 每页间隔秒数，**不要低于 1**            |
 | `start_offset` | `0`                   | 起始 offset，可用于断点续跑            |
 | `max_pages`    | `None`                | 最多抓几页（每页 20 条）               |
-| `db_path`      | `~/.yuque-notes-helper/data/yuque_notes.db` | 目标数据库                         |
+| `db_path`      | `~/.notea/data/notea.db` | 目标数据库                         |
 | `fast`         | —                     | 已废弃，保留仅为兼容旧调用，传什么都不影响行为      |
 
 返回值：`total`（入库条数）、`matched`（命中）、`scanned`（实际扫描）、`pages`、`db_path`、
@@ -291,15 +293,15 @@ fetch_notes.fetch_range(bu, "2026-01", "2026-06")          # 语义化等价写�
 
 
 ```
-yuque-notes fetch-js --offset 0 --limit 20
-yuque-notes fetch-js --order created_at --limit 20   # 按创建时间排序
+notea fetch-js --offset 0 --limit 20
+notea fetch-js --order created_at --limit 20   # 按创建时间排序
 ```
 
 拿到 JSON 后自行入库（不推荐，仅用于排查问题）。
 
 ### 1.6 同步日志
 
-每次 `fetch_all` 结束都会自动往 `~/.yuque-notes-helper/data/SYNC_LOG.md` 追加一行，不用手动记：
+每次 `fetch_all` 结束都会自动往 `~/.notea/data/SYNC_LOG.md` 追加一行，不用手动记：
 
 | 同步时间 | 方式 | 扫描 | 新增 | 库内条数 | 最新更新 | 备注 |
 |---|---|---|---|---|---|---|
@@ -318,21 +320,21 @@ python3 -c "import yuque_common as y; y.append_sync_log(mode='手动', scanned=0
 
 ## 二、上传到语雀知识库（可选）
 
-把 `~/.yuque-notes-helper/exports/yyyy/小记｜yyyy年MM月.md` 同步进语雀知识库，**按正文哈希做增量**：没变的月份一个请求都不发。
+把 `~/.notea/exports/yyyy/小记｜yyyy年MM月.md` 同步进语雀知识库，**按正文哈希做增量**：没变的月份一个请求都不发。
 
 ```
-yuque-notes upload --dry-run   # 先看差异，不改动语雀
-yuque-notes upload             # 真正上传
+notea upload --dry-run   # 先看差异，不改动语雀
+notea upload             # 真正上传
 ```
 
 典型一次输出：
 
 ```
-知识库：小记 · 小记整理（ahlon/vle8dq），待处理 72 个月
+知识库：目标知识库（your-name/notes，替换为你自己的知识库），待处理 72 个月
   小记｜2026年12月  已更新（10504 字符）
 
 完成：共 72 个月，新建 0，更新 1，跳过 71（文件未动 71），失败 0
-知识库：https://www.yuque.com/ahlon/vle8dq
+知识库：https://www.yuque.com/your-name/notes
 ```
 
 **增量是怎么判断的**
@@ -356,10 +358,10 @@ yuque-notes upload             # 真正上传
 | `full` | 全部月份 | **忽略哈希，全部重传** | 换知识库、改过模板后整体刷新 |
 
 ```
-yuque-notes upload                                  # 增量，只动有变化的
-yuque-notes upload --from 2026-11 --to 2026-11      # 增量 + 只看这一个月
-yuque-notes upload --mode range --from 2026-11      # 这一个月强制重传
-yuque-notes upload --full                           # 全量重传（= --mode full）
+notea upload                                  # 增量，只动有变化的
+notea upload --from 2026-11 --to 2026-11      # 增量 + 只看这一个月
+notea upload --mode range --from 2026-11      # 这一个月强制重传
+notea upload --full                           # 全量重传（= --mode full）
 ```
 
 几个约定：
@@ -380,15 +382,15 @@ yuque-notes upload --full                           # 全量重传（= --mode fu
 按顺序找，第一个命中就用：
 
 1. 环境变量 `YUQUE_TOKEN`
-2. `~/.yuque-notes-helper/token`（一行纯文本；已独立存放，权限 600，不依赖 yuque skill 目录）
+2. `~/.notea/token`（一行纯文本；已独立存放，权限 600，不依赖 yuque skill 目录）
 3. `~/.agents/skills/yuque/.env` 里的 `TOKEN` / `YUQUE_TOKEN`（既有配置，直接复用）
 
 **参数**
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--repo` | `ahlon/vle8dq` | 目标知识库，`用户/知识库` 形式 |
-| `--out` | `~/.yuque-notes-helper/exports/` | 从哪读 Markdown |
+| `--repo` | `NOTEA_REPO` 或 `~/.notea/config.json` 中的 `repo` | 目标知识库，`用户/知识库` 形式 |
+| `--out` | `~/.notea/exports/` | 从哪读 Markdown |
 | `-m, --mode` | `incremental` | `incremental` / `range` / `full`，见上面三种模式 |
 | `--from` / `--to` | 不限 | 月份范围，格式 `YYYY-MM`，两头都含 |
 | `--full` | 关 | 等同 `--mode full`（注意和 `export --full` 不是一回事：那边是重写文件） |
@@ -408,10 +410,10 @@ yuque-notes upload --full                           # 全量重传（= --mode fu
 
 
 ```
-yuque-notes export
+notea export
 ```
 
-默认读 `~/.yuque-notes-helper/data/yuque_notes.db`，写到 `~/.yuque-notes-helper/exports/`：
+默认读 `~/.notea/data/notea.db`，写到 `~/.notea/exports/`：
 
 
 
@@ -474,11 +476,11 @@ yuque-notes export
 
 
 ```
-yuque-notes export --from 2026-01 --to 2026-06   # 2026 上半年（含两端）
-yuque-notes export --from 2025-03 --to 2025-03   # 只要 2025 年 3 月
-yuque-notes export --from 2026-08                 # 从 2026 年 8 月至今
-yuque-notes export --to 2021-12                   # 截至 2021 年底
-yuque-notes export --from 2026-01-15 --to 2026-03-31  # 精确日期也可，仍按整月归档
+notea export --from 2026-01 --to 2026-06   # 2026 上半年（含两端）
+notea export --from 2025-03 --to 2025-03   # 只要 2025 年 3 月
+notea export --from 2026-08                 # 从 2026 年 8 月至今
+notea export --to 2021-12                   # 截至 2021 年底
+notea export --from 2026-01-15 --to 2026-03-31  # 精确日期也可，仍按整月归档
 ```
 
 
@@ -505,14 +507,14 @@ yuque-notes export --from 2026-01-15 --to 2026-03-31  # 精确日期也可，仍
 
 
 ```
-yuque-notes stats
+notea stats
 ```
 
 输出：总条数、有内容条数、带标签条数、时间范围、数据库路径。
 
 ## 本地数据库备份与恢复
 
-每次执行 `fetch`（包括 `sync` 里的抓取步骤）在真正写库前，会自动把当前 sqlite 备份到 `~/.yuque-notes-helper/data/backups/`：
+每次执行 `fetch`（包括 `sync` 里的抓取步骤）在真正写库前，会自动把当前 sqlite 备份到 `~/.notea/data/backups/`：
 
 - 使用 sqlite3 在线备份接口生成完整快照，滚动保留**最近 3 份**，更早的自动清理；
 - 新库、空库（0 条数据）不备份，避免空快照顶掉有效备份；
@@ -521,8 +523,8 @@ yuque-notes stats
 万一本地库被写坏或误删，关闭工具后用任意一份快照恢复：
 
 ```bash
-cp ~/.yuque-notes-helper/data/backups/yuque_notes-最新时间戳.db ~/.yuque-notes-helper/data/yuque_notes.db
-yuque-notes status
+cp ~/.notea/data/backups/yuque_notes-最新时间戳.db ~/.notea/data/notea.db
+notea status
 ```
 
 ## 命令速查
@@ -531,26 +533,26 @@ yuque-notes status
 
 | 命令                                                          | 说明               |
 | ----------------------------------------------------------- | ---------------- |
-| `yuque-notes login`                               | 首次登录，登录态存本机      |
-| `yuque-notes sync`                                | 一键：增量抓 → 导 → 传    |
-| `yuque-notes sync --from 2026-11`                 | 一键：只同步 2026-11 至今   |
-| `yuque-notes sync --full`                         | 一键：全量抓 → 全量导 → 全量传 |
-| `yuque-notes fetch`                               | 增量同步到 sqlite（默认） |
-| `yuque-notes fetch --full`                        | 全量重扫所有页        |
-| `yuque-notes fetch --from 2026-11`                | 只同步 2026-11 至今    |
-| `yuque-notes fetch --from 2026-09 --to 2026-10`   | 同步指定区间           |
-| `yuque-notes export`                              | 同步后导出 HTML + Markdown |
-| `yuque-notes upload --dry-run`                    | 看哪些月份需要上传     |
-| `yuque-notes upload`                              | 增量上传到语雀知识库    |
-| `yuque-notes status`                              | 看库内条数与登录态        |
-| `yuque-notes`（终端下不带参数） / `yuque-notes repl`          | 进入交互模式（REPL）        |
-| `yuque-notes help fetch`                          | 看某个命令的全部参数       |
-| `yuque-notes export`                             | 生成全部月份 HTML + 索引 |
-| `yuque-notes export --from 2026-01 --to 2026-06` | 只导出区间（含两端）       |
-| `yuque-notes export --db a.db --out 目录`          | 指定数据库 / 输出目录     |
-| `yuque-notes status`（或 `stats`）                              | 查看数据库统计          |
-| `yuque-notes fetch-js --offset 0 --limit 20`     | 输出浏览器控制台手动抓取用的 JS        |
-| `yuque-notes --help`                             | 查看帮助             |
+| `notea login`                               | 首次登录，登录态存本机      |
+| `notea sync`                                | 一键：增量抓 → 导 → 传    |
+| `notea sync --from 2026-11`                 | 一键：只同步 2026-11 至今   |
+| `notea sync --full`                         | 一键：全量抓 → 全量导 → 全量传 |
+| `notea fetch`                               | 增量同步到 sqlite（默认） |
+| `notea fetch --full`                        | 全量重扫所有页        |
+| `notea fetch --from 2026-11`                | 只同步 2026-11 至今    |
+| `notea fetch --from 2026-09 --to 2026-10`   | 同步指定区间           |
+| `notea export`                              | 同步后导出 HTML + Markdown |
+| `notea upload --dry-run`                    | 看哪些月份需要上传     |
+| `notea upload`                              | 增量上传到语雀知识库    |
+| `notea status`                              | 看库内条数与登录态        |
+| `notea`（终端下不带参数） / `notea repl`          | 进入交互模式（REPL）        |
+| `notea help fetch`                          | 看某个命令的全部参数       |
+| `notea export`                             | 生成全部月份 HTML + 索引 |
+| `notea export --from 2026-01 --to 2026-06` | 只导出区间（含两端）       |
+| `notea export --db a.db --out 目录`          | 指定数据库 / 输出目录     |
+| `notea status`（或 `stats`）                              | 查看数据库统计          |
+| `notea fetch-js --offset 0 --limit 20`     | 输出浏览器控制台手动抓取用的 JS        |
+| `notea --help`                             | 查看帮助             |
 
 `--from` / `--to` 同时接受 `--start` / `--end` 别名；格式支持 `YYYY-MM` 与 `YYYY-MM-DD`。
 
@@ -585,7 +587,7 @@ yuque-notes status
 
 **`fetch` 报 http_429 / 退出码 3？**
 
-被限流了。等几分钟到一小时再试，或把间隔调大：`yuque-notes fetch --interval 2.5`。
+被限流了。等几分钟到一小时再试，或把间隔调大：`notea fetch --interval 2.5`。
 
 **提示 playwright 未安装 / 找不到浏览器？**
 
@@ -600,7 +602,7 @@ python3 -m playwright install chromium
 
 **换了电脑怎么继续？**
 
-`~/.yuque-notes-helper/data/yuque_notes.db` 是全部数据，拷过去即可。登录态不跟机器走，新机器跑一次 `login` 就行。
+`~/.notea/data/notea.db` 是全部数据，拷过去即可。登录态不跟机器走，新机器跑一次 `login` 就行。
 
 **重新导出会覆盖旧文件吗？**
 
@@ -612,16 +614,17 @@ python3 -m playwright install chromium
 
 **只想上传到知识库？**
 
-用浏览器打开 `~/.yuque-notes-helper/exports/00-索引.html`，点进月份文件全选复制，粘贴到语雀文档 / Notion 即可。图片是外部链接，粘贴后通常保留。
+用浏览器打开 `~/.notea/exports/00-索引.html`，点进月份文件全选复制，粘贴到语雀文档 / Notion 即可。图片是外部链接，粘贴后通常保留。
 
 ## 更新记录
 
+* **2026-12-29**：项目与命令正式更名为 **notea**（v1.0.0）—— 命令改为 `notea`，包名为 `notea`，数据目录迁至 `~/.notea`（首次运行自动迁移旧 `~/.yuque-notes-helper` 目录与数据库），目标知识库改为通过 `--repo` / `NOTEA_REPO` / `~/.notea/config.json` 配置，仓库迁至 https://github.com/ahlon/notea 。
 * **2026-12-29**：交互模式升级为菜单选择驱动（v0.7.0）—— 默认展示方向键/数字键可选主菜单，子命令提供二级执行方式选择（增量 / 时间段 / 全量 / 预览），保留「手动输入命令」模式（输 `menu` 返回菜单）；非 TTY 环境自动降级为序号选择。
-* **2026-12-29** 新增交互模式（REPL）并优化启动与中断体验（v0.6.0）：终端下直接运行 `yuque-notes` 或 `yuque-notes repl` 进入交互会话（支持历史持久化、Tab 补全、`?` 帮助、`!` shell 命令、粘贴带前缀命令自动识别）；浏览器/上传类命令在独立进程组子进程运行，Ctrl+C 随时中断当前命令而不退出会话（退出码 130，无 traceback）；将 `urllib.request` 和 `hashlib` 改为按需懒加载，工具启动耗时从约 6-7 秒降至约 2 秒。
-* **2026-12-29** 彻底转为 pipx 独立 CLI 工具（v0.5.0）：改用 `pipx install --editable` 安装到隔离虚拟环境，全局命令位于 `~/.local/bin/yuque-notes`；删除根目录兼容脚本 `yuque_sync.py`；默认数据与导出目录从「项目根目录」改为固定的用户数据目录 `~/.yuque-notes-helper/`（支持 `YUQUE_NOTES_HOME` 覆盖），代码仓库挪动或重装都不再影响数据。
-* **2026-12-28** 收尾增强（v0.4.1）：上传 Token 独立保存到 `~/.yuque-notes-helper/token`（权限 600），不再依赖 `~/.agents/skills/yuque/.env`；`fetch`（含 `sync`）写库前自动备份 sqlite 到 `data/backups/`（滚动保留 3 份，新增 `--no-backup` 开关）；清理 `fetch.py` 残留的旧独立说明入口与过时模块名注释。
-* **2026-12-27** 标准化 CLI 与包结构（v0.4.0）：改为标准 Python 包 `yuque_notes_helper/`（`__main__.py` 支持 `python3 -m`，包内统一相对导入），新增 `pyproject.toml` 与 `console_scripts` 全局命令 `yuque-notes`；所有子命令与参数收敛到 `cli.py` 一处定义（`export.py` 改为纯函数 `export_notes`），根目录 `yuque_sync.py` 只保留薄转发壳；恢复标准 `-h/--help` 与 `--version`，非法月份参数改为干净报错退出码 1（不再打印 traceback）；`stats` 并入 `status`（保留 `stats` 别名），`fetch-js` 并入主入口。
-* **2026-12-27** 目录整理：根目录只保留主入口 `yuque-notes`（兼容入口 `yuque_sync.py`） 一个代码文件，`fetch_notes.py`、`yuque_notes.py`、`yuque_common.py`、`yuque_api.py`、`upload_notes.py` 五个模块统一收进 `core/` 包。`TOOL_DIR` 改为项目根目录，`data/`、`exports/` 位置不变；`SYNC_LOG.md` 移入 `data/`（不再进 git 仓库），早期 `data/fetched_*.json` 中间快照归档到 `data/legacy_json/`。直接跑导出子模块的命令相应改为 `yuque-notes ...`，其余命令用法不变。
+* **2026-12-29** 新增交互模式（REPL）并优化启动与中断体验（v0.6.0）：终端下直接运行 `notea` 或 `notea repl` 进入交互会话（支持历史持久化、Tab 补全、`?` 帮助、`!` shell 命令、粘贴带前缀命令自动识别）；浏览器/上传类命令在独立进程组子进程运行，Ctrl+C 随时中断当前命令而不退出会话（退出码 130，无 traceback）；将 `urllib.request` 和 `hashlib` 改为按需懒加载，工具启动耗时从约 6-7 秒降至约 2 秒。
+* **2026-12-29** 彻底转为 pipx 独立 CLI 工具（v0.5.0）：改用 `pipx install --editable` 安装到隔离虚拟环境，全局命令位于 `~/.local/bin/notea`；删除根目录兼容脚本 `yuque_sync.py`；默认数据与导出目录从「项目根目录」改为固定的用户数据目录 `~/.notea/`（支持 `NOTEA_HOME` 覆盖），代码仓库挪动或重装都不再影响数据。
+* **2026-12-28** 收尾增强（v0.4.1）：上传 Token 独立保存到 `~/.notea/token`（权限 600），不再依赖 `~/.agents/skills/yuque/.env`；`fetch`（含 `sync`）写库前自动备份 sqlite 到 `data/backups/`（滚动保留 3 份，新增 `--no-backup` 开关）；清理 `fetch.py` 残留的旧独立说明入口与过时模块名注释。
+* **2026-12-27** 标准化 CLI 与包结构（v0.4.0）：改为标准 Python 包 `notea/`（`__main__.py` 支持 `python3 -m`，包内统一相对导入），新增 `pyproject.toml` 与 `console_scripts` 全局命令 `notea`；所有子命令与参数收敛到 `cli.py` 一处定义（`export.py` 改为纯函数 `export_notes`），根目录 `yuque_sync.py` 只保留薄转发壳；恢复标准 `-h/--help` 与 `--version`，非法月份参数改为干净报错退出码 1（不再打印 traceback）；`stats` 并入 `status`（保留 `stats` 别名），`fetch-js` 并入主入口。
+* **2026-12-27** 目录整理：根目录只保留主入口 `notea`（兼容入口 `yuque_sync.py`） 一个代码文件，`fetch_notes.py`、`yuque_notes.py`、`yuque_common.py`、`yuque_api.py`、`upload_notes.py` 五个模块统一收进 `core/` 包。`TOOL_DIR` 改为项目根目录，`data/`、`exports/` 位置不变；`SYNC_LOG.md` 移入 `data/`（不再进 git 仓库），早期 `data/fetched_*.json` 中间快照归档到 `data/legacy_json/`。直接跑导出子模块的命令相应改为 `notea ...`，其余命令用法不变。
 
 * **2026-12-27** 新增 `sync` 子命令，把 `fetch → export → upload` 串成一条命令：默认增量，`--from/--to` 限定时间段（只抓和只传这段时间内变化的），`--full` 全链路全量。任何一步失败立即中止并返回对应退出码。时间段模式下 `export` 仍全库扫描但按指纹只写变化月份（避免把月页的「返回索引」改写成范围索引），`upload` 只处理指定月份范围。支持 `--dry-run`（仅上传预演）、`--force`（上传忽略哈希）、`--repo`、`--no-toc`、`--show`、`--no-auto-login` 等参数，不带参数的总览帮助里也已列出。
 
@@ -647,7 +650,7 @@ python3 -m playwright install chromium
 
 * 2026-12-12：修复抓取不停止的问题。语雀只接受 `order=content_updated_at`，原来探测 `created_at` 永远失败，导致每次都全量扫约 430 页；改为按 `updated_at` 判断提前停止（附跨页倒序校验），`--from 2026-11` 由约 9 分钟降到 47 秒，命中结果一致。
 
-* 2026-12-12：新增 `yuque-notes`（兼容入口 `yuque_sync.py`） 命令行入口。用 Playwright 持久化 profile 保存登录态，`login` 一次之后 `fetch` / `export` / `status` 全部可在终端直接跑，不再依赖助手会话；写入增加防降级判断，列表摘要不会覆盖库内完整正文。
+* 2026-12-12：新增 `notea`（兼容入口 `yuque_sync.py`） 命令行入口。用 Playwright 持久化 profile 保存登录态，`login` 一次之后 `fetch` / `export` / `status` 全部可在终端直接跑，不再依赖助手会话；写入增加防降级判断，列表摘要不会覆盖库内完整正文。
 
 * 2026-12-06：结构整理。抽出 `yuque_common.py` 作为唯一共享层，消除两个模块里重复的月份工具、时间解析、路径常量与浏览器 JS；导出产物经逐字节比对与重构前一致。
 

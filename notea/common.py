@@ -19,14 +19,57 @@ from pathlib import Path
 
 # ---------- 路径默认值 ----------
 
-# 默认数据目录：固定在用户主目录下，与代码/包安装位置解耦（pipx 隔离安装时不会写进 venv）
-# 可用环境变量 YUQUE_NOTES_HOME 整体指定数据根目录
-DATA_HOME = Path(os.environ.get("YUQUE_NOTES_HOME") or str(Path.home() / ".yuque-notes-helper")).expanduser()
-DEFAULT_DB = DATA_HOME / "data" / "yuque_notes.db"
+# 默认数据目录：固定在用户主目录下 ~/.notea，与代码/包安装位置解耦（pipx 隔离安装时不会写进 venv）
+# 可用环境变量 NOTEA_HOME 整体指定数据根目录（兼容旧变量 YUQUE_NOTES_HOME）
+_DEFAULT_DATA_HOME = Path.home() / ".notea"
+_LEGACY_DATA_HOME = Path.home() / ".yuque-notes-helper"
+
+
+def _migrate_legacy_data_home():
+    """首次以 notea 运行时，把旧版 ~/.notea 数据目录原地迁移到 ~/.notea。"""
+    if not _DEFAULT_DATA_HOME.exists() and _LEGACY_DATA_HOME.is_dir():
+        try:
+            os.rename(str(_LEGACY_DATA_HOME), str(_DEFAULT_DATA_HOME))
+        except OSError:
+            import shutil
+            shutil.move(str(_LEGACY_DATA_HOME), str(_DEFAULT_DATA_HOME))
+    # 数据库文件统一更名为 notea.db
+    legacy_db = _DEFAULT_DATA_HOME / "data" / "notea.db"
+    new_db = _DEFAULT_DATA_HOME / "data" / "notea.db"
+    if legacy_db.exists() and not new_db.exists():
+        os.rename(str(legacy_db), str(new_db))
+
+
+_migrate_legacy_data_home()
+
+DATA_HOME = Path(os.environ.get("NOTEA_HOME") or os.environ.get("YUQUE_NOTES_HOME")
+                 or str(_DEFAULT_DATA_HOME)).expanduser()
+DEFAULT_DB = DATA_HOME / "data" / "notea.db"
 DEFAULT_OUT = DATA_HOME / "exports"
 DEFAULT_LOG = DATA_HOME / "data" / "SYNC_LOG.md"
 
 CST = timezone(timedelta(hours=8))
+
+
+def load_local_config():
+    """读取本地私有配置 ~/.notea/config.json（不进 git），不存在返回空字典。"""
+    import json
+    cfg_file = DATA_HOME / "config.json"
+    if cfg_file.exists():
+        try:
+            return json.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def default_repo():
+    """目标知识库优先级：环境变量 NOTEA_REPO > 本地 config.json 的 repo > None。"""
+    repo = (os.environ.get("NOTEA_REPO") or "").strip()
+    if repo:
+        return repo
+    return (load_local_config().get("repo") or "").strip() or None
+
 
 # ---------- 语雀接口参数 ----------
 
@@ -274,7 +317,7 @@ def backup_database(db_path=None, keep=3):
 
     - 使用 sqlite3 在线备份 API，WAL 模式下也能拷出完整一致的快照；
     - 数据库不存在、为空文件、或 notes 表还没有数据时不备份（避免空库顶掉好快照）；
-    - 备份存放在数据库同级的 backups/ 目录（默认 ~/.yuque-notes-helper/data/backups/）。
+    - 备份存放在数据库同级的 backups/ 目录（默认 ~/.notea/data/backups/）。
     返回：备份文件 Path，未备份时返回 None。
     """
     import sqlite3

@@ -11,7 +11,7 @@
 典型调用方式（豆包工作模式中执行）：
 
     import sys
-    from yuque_notes_helper import fetch
+    from notea import fetch
 
     # 全量抓取
     fetch.fetch_all(bu)
@@ -23,7 +23,7 @@
     fetch.fetch_all(bu, start="2025-03", end="2025-03")
 
     # 之后生成 HTML
-    #   yuque-notes export --from 2026-01 --to 2026-06
+    #   notea export --from 2026-01 --to 2026-06
 
 抓取策略：
   - limit=20（语雀 API 上限），每页间隔 ≥1 秒，避免 IP 限流
@@ -106,7 +106,7 @@ def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
 
     参数：
       bu           浏览器会话库（页面上下文中已绑定，需提供 .js(code) 方法）
-      db_path      数据库路径（默认 <工具目录>/data/yuque_notes.db）
+      db_path      数据库路径（默认 <工具目录>/data/notea.db）
       start_offset 起始 offset（默认 0；断点续跑可传上次进度）
       max_pages    最多抓取页数（默认 None=全部；每页 20 条）
       interval     请求间隔秒数（默认 1.2，勿低于 1）

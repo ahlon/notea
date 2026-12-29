@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""支持 `python3 -m yuque_notes_helper` 调用。"""
+"""支持 `python3 -m notea` 调用。"""
 
 import sys
 

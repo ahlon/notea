@@ -9,7 +9,7 @@
 
 token 来源（按优先级）：
   1. 环境变量 YUQUE_TOKEN
-  2. ~/.yuque-notes-helper/token（纯文本，一行）
+  2. ~/.notea/token（纯文本，一行）
   3. ~/.agents/skills/yuque/.env 里的 TOKEN / YUQUE_TOKEN
 
 限流：语雀对 token 调用比较严，实测会偶发 429。这里统一做
@@ -20,9 +20,10 @@ import os
 import re
 import time
 from pathlib import Path
+from .common import DATA_HOME
 
 API_ROOT = "https://www.yuque.com/api/v2"
-USER_AGENT = "yuque-notes-helper"
+USER_AGENT = "notea"
 MAX_RETRY = 3
 RETRY_BASE = 5.0          # 秒；每次重试翻倍
 
@@ -44,7 +45,7 @@ def load_token():
     if token:
         return token
 
-    local = Path.home() / ".yuque-notes-helper" / "token"
+    local = DATA_HOME / "token"
     if local.exists():
         text = local.read_text(encoding="utf-8").strip()
         if text:
@@ -76,7 +77,7 @@ def api(method, path, body=None, token=None, interval=1.0, timeout=90):
     """调用一个 v2 接口，返回 JSON 的 data 部分"""
     token = token or load_token()
     if not token:
-        raise YuqueError(401, "没有找到语雀 token（YUQUE_TOKEN / ~/.yuque-notes-helper/token）")
+        raise YuqueError(401, "没有找到语雀 token（YUQUE_TOKEN / ~/.notea/token）")
 
     url = path if path.startswith("http") else API_ROOT + path
     payload = json.dumps(body).encode("utf-8") if body is not None else None
@@ -127,7 +128,7 @@ def api(method, path, body=None, token=None, interval=1.0, timeout=90):
 # ---------- 具体接口 ----------
 
 def get_repo(repo):
-    """repo 形如 ahlon/vle8dq，返回知识库信息"""
+    """repo 形如 your-name/your-book，返回知识库信息"""
     return api("GET", "/repos/%s" % repo)["data"]
 
 

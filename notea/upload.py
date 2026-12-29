@@ -19,8 +19,8 @@
 
 用法（一般通过 yuque_sync.py upload 调用）：
 
-    from yuque_notes_helper import upload
-    stats = upload.upload_all("ahlon/vle8dq", "exports")
+    from notea import upload
+    stats = upload.upload_all("your-name/your-book", "exports")
 """
 import re
 import sqlite3

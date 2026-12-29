@@ -5,10 +5,10 @@
 ======================================
 
 标准调用方式（pipx / pip 安装后）：
-  yuque-notes <子命令>                 # 全局命令（推荐）
-  python3 -m yuque_notes_helper ...    # 模块方式运行（源码目录下）
+  notea <子命令>                 # 全局命令（推荐）
+  python3 -m notea ...    # 模块方式运行（源码目录下）
 
-交互模式：直接运行 yuque-notes（终端下）或 yuque-notes repl 进入
+交互模式：直接运行 notea（终端下）或 notea repl 进入
 子命令：login / fetch / export / upload / sync / status(别名 stats) / fetch-js / repl / help
 退出码：0 成功；1 参数错误；2 未登录或缺少 token；3 接口异常（含 429）或上传有失败。
 """
@@ -26,13 +26,13 @@ from pathlib import Path
 from . import __version__, api, export, fetch, upload
 from .common import (
     DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_OUT, build_page_js, db_snapshot,
-    describe_period, month_label, normalize_month, parse_ts,
+    default_repo, describe_period, month_label, normalize_month, parse_ts,
 )
 
 NOTES_URL = "https://www.yuque.com/dashboard/notes"
 LOGIN_URL = "https://www.yuque.com/login"
-PROFILE_DIR = Path(os.environ.get(
-    "YUQUE_PROFILE", Path.home() / ".yuque-notes-helper" / "profile"))
+PROFILE_DIR = Path(os.environ.get("NOTEA_PROFILE") or os.environ.get(
+    "YUQUE_PROFILE") or str(DEFAULT_DB.parent.parent / "profile"))
 CHANNEL_NOTE = "内置 Chromium（Playwright），登录态仅存本机 profile，不上传任何服务器"
 
 # 未登录时接口返回的状态码
@@ -149,7 +149,7 @@ def do_login(pw, wait_seconds=600):
                 continue
     finally:
         ctx.close()
-    print("等待超时，仍未检测到有效登录态。可重跑 yuque-notes login。")
+    print("等待超时，仍未检测到有效登录态。可重跑 notea login。")
     return False
 
 
@@ -190,7 +190,7 @@ def cmd_fetch(args):
         if state == "unauth":
             print("登录态已失效（%s）。" % detail)
             if args.no_auto_login:
-                print("已指定 --no-auto-login，跳过自动登录。请手动执行：yuque-notes login")
+                print("已指定 --no-auto-login，跳过自动登录。请手动执行：notea login")
                 ctx.close()
                 return 2
             print("自动进入登录流程，登录成功后接着同步……")
@@ -249,7 +249,7 @@ def cmd_fetch(args):
     print("数据库现有 %d 条，最新更新时间 %s" % (res["db_total"], res["db_latest"]))
     if res.get("stopped_early"):
         print("（已提前停止，后面的数据都是库里已同步过的）")
-    print("提示：需要按月文件就跑 yuque-notes export")
+    print("提示：需要按月文件就跑 notea export")
     return 0
 
 
@@ -267,8 +267,22 @@ UPLOAD_MODES = {
 }
 
 
+def _resolve_repo(args):
+    repo = (getattr(args, "repo", None) or "").strip() or default_repo()
+    if not repo:
+        print("未指定目标知识库。任选一种方式配置：")
+        print("  1. 命令行加参数：--repo 用户名/知识库")
+        print("  2. 环境变量：export NOTEA_REPO=用户名/知识库")
+        print("  3. 写入 ~/.notea/config.json：{\"repo\": \"用户名/知识库\"}")
+        return None
+    args.repo = repo
+    return repo
+
+
 def cmd_upload(args):
     """上传导出的 Markdown 到语雀知识库（增量 / 时间段 / 全量）"""
+    if not _resolve_repo(args):
+        return 2
 
     try:
         start = normalize_month(args.start)
@@ -285,7 +299,7 @@ def cmd_upload(args):
         mode = "full"
     if mode == "range" and not (start or end):
         print("时间段模式要说明范围，例如：")
-        print("  yuque-notes upload --mode range --from 2026-11 --to 2026-11")
+        print("  notea upload --mode range --from 2026-11 --to 2026-11")
         print("只想传某个月，也可以只写一头：--from 2026-11")
         return 1
     # 增量模式 + 时间段，等于「只在这个范围里找有变化的」；range/full 一律忽略哈希
@@ -300,7 +314,7 @@ def cmd_upload(args):
     if not api.load_token():
         print("没有找到语雀 token。任选一种方式提供：")
         print("  1. 环境变量 YUQUE_TOKEN=xxx")
-        print("  2. 写入 ~/.yuque-notes-helper/token（一行纯文本）")
+        print("  2. 写入 ~/.notea/token（一行纯文本）")
         return 2
 
     try:
@@ -339,6 +353,8 @@ def cmd_upload(args):
 def cmd_sync(args):
     """一键完成 fetch → export → upload（增量 / 时间段 / 全量）"""
     from types import SimpleNamespace
+    if not _resolve_repo(args):
+        return 2
 
     try:
         start = normalize_month(args.start)
@@ -444,7 +460,7 @@ def cmd_fetch_js(args):
     """fetch-js 子命令：输出可在浏览器控制台手动执行的抓取 JS"""
     print(build_page_js(args.offset, args.limit, order=args.order))
     print("# 用法：在已登录语雀的浏览器控制台执行上述 JS，返回 JSON；")
-    print("# 日常自动同步请直接用 yuque-notes fetch 或 yuque-notes sync。")
+    print("# 日常自动同步请直接用 notea fetch 或 notea sync。")
     return 0
 
 
@@ -469,17 +485,17 @@ def cmd_help(args):
 
 def build_parser():
     p = argparse.ArgumentParser(
-        prog="yuque-notes",
+        prog="notea",
         description="语雀小记命令行工具：抓取小记到 sqlite → 按月导出 HTML/Markdown → 增量上传语雀知识库",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "常用示例：\n"
-            "  yuque-notes login                   首次登录（弹出浏览器扫码）\n"
-            "  yuque-notes sync                    一键增量：抓 → 导 → 传\n"
-            "  yuque-notes sync --from 2026-11     一键同步指定月份至今\n"
-            "  yuque-notes sync --full             一键全量兜底\n"
-            "  yuque-notes fetch --from 2026-11    只抓某个月份至今\n"
-            "  yuque-notes status                  查看库内条数与登录态\n"
+            "  notea login                   首次登录（弹出浏览器扫码）\n"
+            "  notea sync                    一键增量：抓 → 导 → 传\n"
+            "  notea sync --from 2026-11     一键同步指定月份至今\n"
+            "  notea sync --full             一键全量兜底\n"
+            "  notea fetch --from 2026-11    只抓某个月份至今\n"
+            "  notea status                  查看库内条数与登录态\n"
             "\n"
             "退出码：0 成功 / 1 参数错误 / 2 未登录或缺少 token / 3 接口异常或部分上传失败"
         ),
@@ -498,7 +514,7 @@ def build_parser():
                          help="起始月份（含边界月，可写 YYYY-MM-DD）")
     p_fetch.add_argument("--to", "--end", dest="end", metavar="YYYY-MM",
                          help="结束月份（含边界月，可写 YYYY-MM-DD）")
-    p_fetch.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径（默认 ~/.yuque-notes-helper/data/yuque_notes.db）")
+    p_fetch.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径（默认 ~/.notea/~/.notea/data/notea.db）")
     p_fetch.add_argument("--interval", type=float, default=1.2,
                          metavar="秒", help="每页间隔秒数，勿低于 1（默认 1.2）")
     p_fetch.add_argument("--max-pages", type=int, default=None, metavar="页", help="最多抓多少页（每页 %d 条）" % DEFAULT_LIMIT)
@@ -519,7 +535,7 @@ def build_parser():
     p_export.add_argument("--from", "--start", dest="start", metavar="YYYY-MM", help="起始月份")
     p_export.add_argument("--to", "--end", dest="end", metavar="YYYY-MM", help="结束月份")
     p_export.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径")
-    p_export.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录", help="输出目录（默认 ~/.yuque-notes-helper/exports/）")
+    p_export.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录", help="输出目录（默认 ~/.notea/exports/）")
     p_export.add_argument("--format", default="both", choices=("both", "html", "md"),
                           help="导出格式（默认 both：HTML + Markdown）")
     p_export.add_argument("--full", action="store_true",
@@ -528,12 +544,12 @@ def build_parser():
 
     p_upload = sub.add_parser("upload", help="把导出的 Markdown 上传到语雀知识库（增量/时间段/全量）",
                                description="把 exports/ 里的按月 Markdown 上传到语雀知识库：默认增量，也可指定时间段或全量")
-    p_upload.add_argument("--repo", default="ahlon/vle8dq", metavar="用户/知识库",
-                          help="目标知识库（默认 ahlon/vle8dq 小记 · 小记整理）")
+    p_upload.add_argument("--repo", default=None, metavar="用户/知识库",
+                          help="目标知识库（默认取环境变量 NOTEA_REPO 或 ~/.notea/config.json 中的 repo）")
     p_upload.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录",
                           help="导出目录（默认 exports/）")
     p_upload.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
-                          help="记录增量状态的 sqlite（默认 data/yuque_notes.db）")
+                          help="记录增量状态的 sqlite（默认 ~/.notea/data/notea.db）")
     p_upload.add_argument("-m", "--mode", choices=("incremental", "range", "full"),
                           default="incremental", metavar="模式",
                           help="incremental 增量（默认）/ range 时间段内全部重传 / full 全部重传")
@@ -562,12 +578,12 @@ def build_parser():
                         help="结束月份（含），只抓/只传这段时间，可写 YYYY-MM-DD")
     p_sync.add_argument("--full", action="store_true",
                         help="全量一条龙：全量抓取 + 全部重写导出 + 全部重传")
-    p_sync.add_argument("--repo", default="ahlon/vle8dq", metavar="用户/知识库",
-                        help="目标知识库（默认 ahlon/vle8dq）")
+    p_sync.add_argument("--repo", default=None, metavar="用户/知识库",
+                        help="目标知识库（默认取环境变量 NOTEA_REPO 或 ~/.notea/config.json 中的 repo）")
     p_sync.add_argument("--out", default=str(DEFAULT_OUT), metavar="目录",
                         help="导出目录（默认 exports/）")
     p_sync.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
-                        help="sqlite 路径（默认 ~/.yuque-notes-helper/data/yuque_notes.db）")
+                        help="sqlite 路径（默认 ~/.notea/~/.notea/data/notea.db）")
     p_sync.add_argument("--interval", type=float, default=1.2, metavar="秒",
                         help="抓取/上传的请求间隔秒数，勿低于 1（默认 1.2）")
     p_sync.add_argument("--max-pages", type=int, default=None, metavar="页",
@@ -591,7 +607,7 @@ def build_parser():
     p_status = sub.add_parser("status", aliases=["stats"], help="查看数据库统计与登录态（同 stats）",
                               description="查看本地库条数、带标签数、最近月份与登录态")
     p_status.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
-                          help="sqlite 路径（默认 ~/.yuque-notes-helper/data/yuque_notes.db）")
+                          help="sqlite 路径（默认 ~/.notea/~/.notea/data/notea.db）")
     p_status.set_defaults(func=cmd_status)
 
     p_fjs = sub.add_parser("fetch-js", help="输出浏览器控制台手动抓取用的 JS（应急备用）",
@@ -644,7 +660,7 @@ def _repl_completer_options():
 def _run_subprocess_command(tokens):
     """在独立进程组的子进程中运行子命令；Ctrl+C 由主进程转发整组信号，超时整组强杀。"""
     import signal
-    cmdline = [sys.executable, "-m", "yuque_notes_helper"] + tokens
+    cmdline = [sys.executable, "-m", "notea"] + tokens
     try:
         proc = subprocess.Popen(cmdline, stdin=subprocess.DEVNULL, start_new_session=True)
     except Exception as exc:
@@ -973,7 +989,7 @@ def _wizard_args(choice_key):
 
 def _exec_tokens(tokens):
     """执行一条子命令（浏览器/上传类走隔离子进程）。"""
-    print("\n>>> 执行：yuque-notes %s" % " ".join(tokens))
+    print("\n>>> 执行：notea %s" % " ".join(tokens))
     if tokens[0] in ("fetch", "sync", "upload", "login"):
         rc = _run_subprocess_command(tokens)
     else:
@@ -1015,7 +1031,7 @@ def _manual_loop():
     print("已进入手动输入模式（输入 menu 返回选择菜单，输入 exit 退出）。")
     while True:
         try:
-            raw = input("\nyuque-notes> ").strip()
+            raw = input("\nnotea> ").strip()
         except KeyboardInterrupt:
             print("\n（输入 menu 返回菜单，exit 退出）")
             continue
@@ -1036,7 +1052,7 @@ def _manual_loop():
         except ValueError as exc:
             print("输入解析失败：%s" % exc, file=sys.stderr)
             continue
-        if tokens and tokens[0] == "yuque-notes":
+        if tokens and tokens[0] == "notea":
             tokens = tokens[1:]
         if not tokens:
             continue
