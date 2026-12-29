@@ -26,7 +26,7 @@ from pathlib import Path
 from . import __version__, api, export, fetch, upload
 from .common import (
     DEFAULT_DB, DEFAULT_LIMIT, DEFAULT_OUT, build_page_js, db_snapshot,
-    default_repo, describe_period, month_label, normalize_month, parse_ts,
+    default_repo, describe_period, load_local_config, month_label, normalize_month, parse_ts,
 )
 
 NOTES_URL = "https://www.yuque.com/dashboard/notes"
@@ -34,6 +34,84 @@ LOGIN_URL = "https://www.yuque.com/login"
 PROFILE_DIR = Path(os.environ.get("NOTEA_PROFILE") or os.environ.get(
     "YUQUE_PROFILE") or str(DEFAULT_DB.parent.parent / "profile"))
 CHANNEL_NOTE = "内置 Chromium（Playwright），登录态仅存本机 profile，不上传任何服务器"
+
+# ---------- 任务完成系统通知（macOS 原生通知中心） ----------
+
+NOTIFY_COMMAND_LABELS = {
+    "sync": "一键同步",
+    "fetch": "抓取小记",
+    "export": "导出文件",
+    "upload": "上传到语雀",
+}
+_TASK_SUMMARY = {}
+_CURRENT_ARGS = {}
+
+
+def _send_system_notification(title, subtitle="", body="", sound="Glass"):
+    """调用 macOS 原生 osascript 弹系统通知横幅；任何失败都静默忽略，不影响主命令结果。"""
+    if sys.platform != "darwin":
+        return False
+    def _esc(value):
+        return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
+    script = 'display notification "%s" with title "%s"' % (_esc(body), _esc(title))
+    if subtitle:
+        script += ' subtitle "%s"' % _esc(subtitle)
+    if sound:
+        script += ' sound name "%s"' % _esc(sound)
+    try:
+        subprocess.run(
+            ["osascript", "-e", script],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=8,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _notify_config_default():
+    """config.json 中的 notify 开关，默认开启（True）。"""
+    val = load_local_config().get("notify", True)
+    return val if isinstance(val, bool) else True
+
+
+def _notify_command_done(cmd, rc, elapsed):
+    """任务结束统一发系统通知（终端直跑与菜单子进程都会经过这里，且只发一次）。"""
+    label = NOTIFY_COMMAND_LABELS.get(cmd)
+    if not label or sys.platform != "darwin":
+        return
+    if _CURRENT_ARGS.get("no_notify"):
+        return
+    if not _notify_config_default() and not _CURRENT_ARGS.get("notify_explicit"):
+        return
+
+    prefix = "预演" if _CURRENT_ARGS.get("dry_run") else ""
+    if rc == 130:
+        title = "⚠️ notea %s已中断" % prefix
+        subtitle = "被用户取消（Ctrl+C）"
+        sound = "Basso"
+    elif rc == 0:
+        title = "✅ notea %s完成" % prefix
+        subtitle = "%s · 成功" % label
+        sound = "Glass"
+    else:
+        title = "❌ notea %s未完成" % prefix
+        subtitle = "%s · 退出码 %d" % (label, rc)
+        sound = "Basso"
+
+    parts = []
+    if _CURRENT_ARGS.get("start") or _CURRENT_ARGS.get("end"):
+        try:
+            parts.append("范围 " + describe_period(_CURRENT_ARGS.get("start"), _CURRENT_ARGS.get("end")))
+        except Exception:
+            pass
+    for key in (("fetch", "upload") if cmd == "sync" else (cmd,)):
+        txt = _TASK_SUMMARY.get(key)
+        if txt:
+            parts.append(txt)
+    parts.append("耗时 %.1f 秒" % elapsed)
+    _send_system_notification(title, subtitle, "；".join(parts), sound=sound)
 
 # 未登录时接口返回的状态码
 AUTH_ERRORS = {"http_401", "http_403"}
@@ -249,15 +327,20 @@ def cmd_fetch(args):
     print("数据库现有 %d 条，最新更新时间 %s" % (res["db_total"], res["db_latest"]))
     if res.get("stopped_early"):
         print("（已提前停止，后面的数据都是库里已同步过的）")
+    _TASK_SUMMARY["fetch"] = "新增 %d 条（库内 %d 条）" % (res["added"], res["db_total"])
     print("提示：需要按月文件就跑 notea export")
     return 0
 
 
 def cmd_export(args):
-    return export.export_notes(
+    rc = export.export_notes(
         args.db, args.out, start=args.start, end=args.end,
         fmt=getattr(args, "format", "both"), full=args.full,
     )
+    if rc == 0 or rc is None:
+        _TASK_SUMMARY["export"] = "按月 HTML + Markdown 已更新"
+        return 0
+    return rc
 
 
 UPLOAD_MODES = {
@@ -343,6 +426,10 @@ def cmd_upload(args):
               % "、".join(stats["unplaced"]))
     for err in stats["errors"][:5]:
         print("  失败明细：%s" % err)
+    _TASK_SUMMARY["upload"] = "新建 %d，更新 %d，跳过 %d 个月%s" % (
+        stats["created"], stats["updated"], stats["skipped"],
+        ("，失败 %d" % stats["failed"]) if stats["failed"] else "",
+    )
     if args.dry_run:
         print("（这是预演，语雀那边没有发生任何改动）")
     else:
@@ -528,6 +615,10 @@ def build_parser():
                          metavar="秒", help="自动登录最长等待秒数（默认 300）")
     p_fetch.add_argument("--no-backup", action="store_true",
                          help="本次抓取不备份本地数据库（默认写入前备份到 data/backups/，滚动保留 3 份）")
+    p_fetch.add_argument("--no-notify", action="store_true", dest="no_notify",
+                          help="完成后不发送 macOS 系统通知（默认会发）")
+    p_fetch.add_argument("--notify", action="store_true", dest="notify_explicit",
+                          help="即使全局默认关闭通知，本次仍发送完成通知")
     p_fetch.set_defaults(func=cmd_fetch)
 
     p_export = sub.add_parser("export", help="从 sqlite 生成按月 HTML + Markdown",
@@ -540,6 +631,10 @@ def build_parser():
                           help="导出格式（默认 both：HTML + Markdown）")
     p_export.add_argument("--full", action="store_true",
                           help="忽略导出状态，所有月份全部重写（默认只写数据有变化的月份）")
+    p_export.add_argument("--no-notify", action="store_true", dest="no_notify",
+                          help="完成后不发送 macOS 系统通知（默认会发）")
+    p_export.add_argument("--notify", action="store_true", dest="notify_explicit",
+                          help="即使全局默认关闭通知，本次仍发送完成通知")
     p_export.set_defaults(func=cmd_export)
 
     p_upload = sub.add_parser("upload", help="把导出的 Markdown 上传到语雀知识库（增量/时间段/全量）",
@@ -565,6 +660,10 @@ def build_parser():
     p_upload.add_argument("--no-toc", action="store_true", help="不处理目录归类（只同步正文）")
     p_upload.add_argument("--interval", type=float, default=1.2, metavar="秒",
                           help="请求间隔秒数，勿低于 1（默认 1.2）")
+    p_upload.add_argument("--no-notify", action="store_true", dest="no_notify",
+                          help="完成后不发送 macOS 系统通知（默认会发）")
+    p_upload.add_argument("--notify", action="store_true", dest="notify_explicit",
+                          help="即使全局默认关闭通知，本次仍发送完成通知")
     p_upload.set_defaults(func=cmd_upload)
 
 
@@ -602,6 +701,10 @@ def build_parser():
                         help="自动登录最长等待秒数（默认 300）")
     p_sync.add_argument("--no-backup", action="store_true",
                          help="抓取步骤前不备份本地数据库（默认备份到 data/backups/）")
+    p_sync.add_argument("--no-notify", action="store_true", dest="no_notify",
+                          help="完成后不发送 macOS 系统通知（默认会发）")
+    p_sync.add_argument("--notify", action="store_true", dest="notify_explicit",
+                          help="即使全局默认关闭通知，本次仍发送完成通知")
     p_sync.set_defaults(func=cmd_sync)
 
     p_status = sub.add_parser("status", aliases=["stats"], help="查看数据库统计与登录态（同 stats）",
@@ -1100,21 +1203,35 @@ def cmd_repl(args):
 
 
 def main(argv=None):
-    """公共入口：统一处理 Ctrl+C（返回退出码 130，不打印 traceback）并确保信号未被屏蔽。"""
+    """公共入口：统一处理 Ctrl+C（返回退出码 130，不打印 traceback）、信号解屏蔽与任务完成通知。"""
     try:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})
     except Exception:
         pass
+    t0 = time.time()
+    _TASK_SUMMARY.clear()
+    _CURRENT_ARGS.clear()
+    rc = 1
     try:
-        return _main(argv)
+        rc = _main(argv)
+        return rc
     except KeyboardInterrupt:
+        rc = 130
         print("\n已中断（用户取消）。", file=sys.stderr)
-        return 130
+        return rc
+    finally:
+        cmd = _CURRENT_ARGS.get("command")
+        if cmd in NOTIFY_COMMAND_LABELS:
+            try:
+                _notify_command_done(cmd, rc, time.time() - t0)
+            except Exception:
+                pass
 
 
 def _main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    _CURRENT_ARGS.update(vars(args))
     if not getattr(args, "command", None):
         if sys.stdin.isatty() and sys.stdout.isatty():
             return run_repl()
