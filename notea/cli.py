@@ -882,9 +882,9 @@ def _select_menu(title, items):
     is_tty = sys.stdin.isatty() and sys.stdout.isatty()
     if not is_tty:
         print("\n" + title)
-        col_w = max(_display_width("%d) %s" % (i + 1, it[1])) for i in range(len(items))) + 3
+        col_w = max(_display_width("%d. %s" % (i + 1, it[1])) for i in range(len(items))) + 3
         for idx, (key, label, desc) in enumerate(items, 1):
-            line = "  %s" % _pad_display("%d) %s" % (idx, label), col_w)
+            line = "  %s" % _pad_display("%d. %s" % (idx, label), col_w)
             print(line + (desc or ""))
         while True:
             try:
@@ -910,12 +910,12 @@ def _select_menu(title, items):
     out.write(title + "\n")
     out.flush()
 
-    label_col_w = max(_display_width("%d) %s" % (i + 1, items[i][1])) for i in range(n)) + 3
+    label_col_w = max(_display_width("%d. %s" % (i + 1, items[i][1])) for i in range(n)) + 3
 
     def draw_line(i):
         key, label, desc = items[i]
         prefix = "  ❯ " if i == pos else "    "
-        num_label = _pad_display("%d) %s" % (i + 1, label), label_col_w)
+        num_label = _pad_display("%d. %s" % (i + 1, label), label_col_w)
         text = "%s%s%s" % (prefix, num_label, desc or "")
         if i == pos:
             return "\r\x1b[2K\x1b[36m\x1b[1m" + text + "\x1b[0m\n"
@@ -1112,9 +1112,34 @@ def _wizard_args(choice_key):
     return None
 
 
+def _wait_return_key(prompt="按回车（或任意键）返回主菜单…"):
+    """status / help 等查看类命令执行完后停留在结果页，等用户按键后再返回菜单。"""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    import termios
+    import tty
+    out = sys.stdout
+    out.write("\n\x1b[2m" + prompt + "\x1b[0m")
+    out.flush()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        try:
+            while True:
+                if _read_menu_key(fd):
+                    break
+        except KeyboardInterrupt:
+            pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def _exec_tokens(tokens):
     """执行一条子命令（浏览器/上传类走隔离子进程）。"""
-    print("\n>>> 执行：notea %s" % " ".join(tokens))
+    if sys.stdout.isatty():
+        sys.stdout.write("\x1b[2J\x1b[H")  # 清掉旧菜单，让执行过程/结果独占当前屏幕
+    print(">>> 执行：notea %s" % " ".join(tokens))
     if tokens[0] in ("fetch", "sync", "upload", "login"):
         rc = _run_subprocess_command(tokens)
     else:
@@ -1218,6 +1243,8 @@ def run_repl():
         args_list = _wizard_args(key)
         if args_list:
             _exec_tokens(args_list)
+            if args_list[0] in ("status", "help", "login"):
+                _wait_return_key()
 
 
 def cmd_repl(args):
