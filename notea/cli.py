@@ -129,13 +129,116 @@ class PageSession:
         return self.page.evaluate(code)
 
 
+AUTH_STATE_FILE = PROFILE_DIR.parent / "auth.json"
+
+
+def _save_storage_state(ctx):
+    """登录/抓取有效时，把当前内存里的 cookie 显式导出为 JSON（权限 600）持久化。
+    会话级 cookie（expires=-1）统一赋予 30 天有效期，避免关闭窗口即丢失。"""
+    try:
+        state = ctx.storage_state()
+        cookies = state.get("cookies") or []
+        future = time.time() + 30 * 86400
+        for c in cookies:
+            if c.get("expires", -1) in (-1, 0, None):
+                c["expires"] = future
+        state["cookies"] = cookies
+        AUTH_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = str(AUTH_STATE_FILE) + ".tmp"
+        Path(tmp).write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, str(AUTH_STATE_FILE))
+    except Exception:
+        pass
+
+
+def _inject_storage_cookies(ctx):
+    """启动浏览器后立即注入上次成功保存的 cookie（不依赖 Chromium sqlite cookie 的钥匙串解密）。"""
+    try:
+        if not AUTH_STATE_FILE.exists():
+            return
+        data = json.loads(AUTH_STATE_FILE.read_text(encoding="utf-8"))
+        cookies = [c for c in (data.get("cookies") or []) if isinstance(c, dict) and "name" in c]
+        if not cookies:
+            return
+        try:
+            ctx.add_cookies(cookies)
+        except Exception:
+            # 个别字段不兼容时逐条容错注入
+            for c in cookies:
+                try:
+                    ctx.add_cookies([c])
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _clear_stale_profile_lock():
+    """清理 ~/.notea/profile 的残留浏览器单实例锁：仅处理命令行 --user-data-dir 明确指向本 profile 的残留 Chromium。"""
+    import signal
+    lock_path = PROFILE_DIR / "SingletonLock"
+    if not lock_path.exists() and not lock_path.is_symlink():
+        return
+    # 先尝试找到占用的 Chromium 主进程 PID（从 symlink 目标解析 hostname-<pid>）
+    pids = []
+    try:
+        target = os.readlink(str(lock_path))
+        tail = target.rsplit("-", 1)[-1]
+        if tail.isdigit():
+            pids.append(int(tail))
+    except Exception:
+        pass
+    alive = []
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            continue  # 进程已死
+        try:
+            out = subprocess.run(["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=3).stdout
+            if ("--user-data-dir=" + str(PROFILE_DIR)) in out and "Chromium" in out or ("--user-data-dir=" + str(PROFILE_DIR)) in out and "chrome" in out.lower():
+                alive.append(pid)
+        except Exception:
+            pass
+    if alive:
+        print("检测到上次残留的登录浏览器窗口仍在占用配置目录（PID %s），正在关闭旧窗口…" % ", ".join(map(str, alive)))
+        for pid in alive:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except Exception:
+                pass
+        time.sleep(2)
+    # 清理遗留的单实例锁文件（死锁或旧进程刚退出的残留）
+    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        fp = PROFILE_DIR / name
+        try:
+            if fp.exists() or fp.is_symlink():
+                fp.unlink()
+        except Exception:
+            pass
+
+
 def launch_context(pw, headless):
-    return pw.chromium.launch_persistent_context(
-        user_data_dir=str(PROFILE_DIR),
-        headless=headless,
-        viewport={"width": 1280, "height": 900},
-        args=["--window-size=1280,900"],
-    )
+    _clear_stale_profile_lock()
+    try:
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir=str(PROFILE_DIR),
+            headless=headless,
+            viewport={"width": 1280, "height": 900},
+            args=["--window-size=1280,900"],
+        )
+    except Exception:
+        # 锁冲突导致启动失败时再清理一次后重试一次
+        _clear_stale_profile_lock()
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir=str(PROFILE_DIR),
+            headless=headless,
+            viewport={"width": 1280, "height": 900},
+            args=["--window-size=1280,900"],
+        )
+    _inject_storage_cookies(ctx)
+    return ctx
 
 
 _PROBE_JS = r"""
@@ -345,7 +448,8 @@ def do_login(pw, wait_seconds=600, keep_open=False, out_ctx=None):
                             page.goto(NOTES_URL, wait_until="domcontentloaded", timeout=15000)
                     except Exception as exc:
                         print("  跳转小记页提示（不影响登录结果）：%s" % str(exc).splitlines()[0][:60])
-                    print("登录成功，登录态已保存到：%s" % PROFILE_DIR)
+                    _save_storage_state(ctx)
+                    print("登录成功，登录态已保存（Cookie 已持久化，下次运行免登录）")
                     succeeded = True
                     if out_ctx is not None:
                         out_ctx["ctx"] = ctx
@@ -481,6 +585,7 @@ def cmd_fetch(args):
             print("已入库的数据不受影响，重跑同一条命令会接着抓（幂等）。")
             _close_ctx_quietly(ctx)
             return 3
+        _save_storage_state(ctx)
         _close_ctx_quietly(ctx)
 
     mode_text = {
@@ -685,34 +790,23 @@ def cmd_sync(args):
 
 
 def _describe_login_state():
-    """检查本地浏览器 profile 里的语雀 Cookie 是否存在且未过期（只读，不启动浏览器）。"""
-    import sqlite3
-    cookie_db = None
-    for cand in (PROFILE_DIR / "Default" / "Cookies",
-                 PROFILE_DIR / "Default" / "Network" / "Cookies"):
-        if cand.exists():
-            cookie_db = cand
-            break
-    if cookie_db is None:
-        return "未登录（抓取或上传需要登录时会自动弹出授权页面）"
-    try:
-        conn = sqlite3.connect("file:%s?mode=ro" % cookie_db, uri=True)
+    """优先检查持久化的 auth.json 里 _yuque_session 是否存在且未过期（不启动浏览器，速度快且不被 sqlite 解密失败误导）。"""
+    import time as _t
+    now_ts = _t.time()
+    if AUTH_STATE_FILE.exists():
         try:
-            now_ts = time.time()
-            rows = conn.execute(
-                "SELECT expires_utc FROM cookies WHERE host_key LIKE '%yuque.com%'"
-            ).fetchall()
-        finally:
-            conn.close()
-        valid = [r[0] / 1000000.0 - 11644473600 for r in rows if r[0] > 0]
-        if not valid:
-            return "已保存登录目录但无有效 Cookie（需要时会自动弹出登录授权页）"
-        if max(valid) > now_ts:
-            exp_str = time.strftime("%Y-%m-%d", time.localtime(max(valid)))
-            return "已登录（Cookie 未过期，最长有效至 %s；失效时会自动弹登录页）" % exp_str
-        return "登录凭证已过期（下次抓取或上传需要登录时会自动弹出登录页）"
-    except Exception:
-        return "已保存登录目录 " + str(PROFILE_DIR) + "（有效性将在下次抓取时自动检测）"
+            data = json.loads(AUTH_STATE_FILE.read_text(encoding="utf-8"))
+            sess = [c for c in (data.get("cookies") or []) if c.get("name") == "_yuque_session"]
+            if sess:
+                exp = float(sess[0].get("expires") or 0)
+                if exp > now_ts:
+                    exp_str = _t.strftime("%Y-%m-%d", _t.localtime(exp))
+                    return "已保存有效登录态（会话有效期至 %s，运行时会自动注入，失效会自动弹窗补登）" % exp_str
+                return "登录态已过期（下次抓取会自动弹出登录窗口）"
+        except Exception:
+            pass
+        return "已保存登录态文件（有效性将在下次抓取时自动校验）"
+    return "未登录（下次抓取需要登录时会自动弹出登录授权窗口，登录一次后续免登）"
 
 
 def cmd_status(args):

@@ -635,6 +635,7 @@ python3 -m playwright install chromium
 
 ## 更新记录
 
+* **2027-01-01**：修复每次运行都需要重新登录（v1.3.4）—— 根因是 Chromium profile 磁盘 sqlite 中的 `_yuque_session` 因钥匙串加密解密失败被浏览器静默丢弃，而会话级 `yuque_ctoken` 关窗即失。现改为登录/抓取成功时用 Playwright `storage_state` 将内存中的有效 cookie（含会话级 cookie 统一赋 30 天有效期）显式导出到本机私有文件 `~/.notea/auth.json`（权限 600），每次启动浏览器后先 `add_cookies` 注入再访问页面；「状态」页按 `auth.json` 真实会话有效期显示；启动时自动清理残留的 profile 单实例锁与旧登录窗口。
 * **2027-01-01**：修复已登录成功但一直提示需要登录授权（v1.3.3）—— 登录检测改用浏览器上下文 `ctx.request` 后台直查小记接口（共享 httpOnly cookie，不受页面 CORS/URL 限制，8 秒超时），不再死盯页面 URL 是否离开 `/login`（兼容原地 SPA 登录/新窗口授权后原页未刷新场景）；每 4 秒探测一次，识别后自动切到小记页继续；登录提示明确说明需在 notea 弹出的独立窗口内登录（日常 Chrome/Safari 的登录态不共享）。
 * **2027-01-01**：修复授权登录完成后程序卡住不动（v1.3.2）—— 小记登录探测 JS 增加 AbortController + Promise.race 双重超时（防 fetch 挂起导致 evaluate 无限阻塞）；登录等待循环不再强行跳转打断 OAuth 回调/二次验证页，全程打印进度不静默空转；自动跟随最新标签页、手动关窗几秒内退出；抓取登录成功后直接复用已登录浏览器会话续抓（不再关掉重开）；关闭浏览器窗口加 8 秒超时兜底。
 * **2027-01-01**：主菜单「导出」说明改为「从本地 sqlite 数据库导出生成 HTML + Markdown 文件」（v1.3.1）。
