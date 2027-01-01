@@ -86,16 +86,26 @@ def fetch_notes_page(offset=0, limit=DEFAULT_LIMIT, status=0, token=None,
             }
         except urllib.error.HTTPError as exc:
             body = ""
+            retry_after = None
             try:
                 body = exc.read().decode("utf-8", errors="ignore")[:200]
             except Exception:
                 pass
+            try:
+                retry_after = float(exc.headers.get("Retry-After", "") or 0) or None
+            except Exception:
+                retry_after = None
             code = exc.code
             if code in (401, 403):
                 return 2, {"ok": False, "error": "http_%d" % code, "detail": body}
             last_err = "http_%d" % code
             if code not in (429, 500, 502, 503, 504):
                 return 3, {"ok": False, "error": last_err, "detail": body}
+            # 429 限流用长冷却退避（优先遵从 Retry-After），避免短间隔重试触发封 IP
+            if code == 429 and attempt < max_retry:
+                wait_s = min(max(retry_after or 20.0, 20.0), 90.0)
+                time.sleep(wait_s)
+                continue
         except Exception as exc:
             last_err = "%s: %s" % (type(exc).__name__, exc)
 

@@ -34,6 +34,26 @@ class SourceError(RuntimeError):
     """抓取通道不可用或调用失败"""
 
 
+def _is_rate_limit_error(exc_or_msg):
+    s = str(exc_or_msg).lower()
+    return "429" in s or "too many" in s or "rate limit" in s or "限流" in s or "frequency" in s
+
+
+class _IntervalThrottle:
+    """硬节流：保证同一通道任意两次请求发起时间间隔不小于 min_interval 秒"""
+
+    def __init__(self, min_interval):
+        self.min_interval = float(min_interval)
+        self._last_start = 0.0
+
+    def wait(self):
+        now = time.monotonic()
+        delta = now - self._last_start
+        if self._last_start > 0 and delta < self.min_interval:
+            time.sleep(self.min_interval - delta)
+        self._last_start = time.monotonic()
+
+
 def _subprocess_env():
     env = dict(os.environ)
     # 确保子进程能找到当前这份 notea 包源码（兼容非 pipx 环境直接 python -m notea 运行）
@@ -55,14 +75,18 @@ class CliSession:
 
     name = "CLI"
     page_size = OPENAPI_PAGE_SIZE
+    page_interval = 0.8          # 外层默认页间隔（秒）
+    min_interval = 1.2           # 通道内硬节流：两次子进程发起间隔不小于 1.2s
 
     def __init__(self, timeout=35.0):
         self.timeout = timeout
+        self._throttle = _IntervalThrottle(self.min_interval)
 
     def _call_cli(self, offset, limit):
         env, token = _subprocess_env()
         if not token:
             raise SourceError("未配置 API Token（~/.notea/token 或 YUQUE_TOKEN）")
+        self._throttle.wait()
         cmd = [
             sys.executable, "-m", "notea.fetch_cli",
             "--offset", str(int(offset)),
@@ -271,25 +295,48 @@ class McpStdioClient:
 
 
 class McpSession:
-    """通过本地 yuque-mcp 的 yuque_list_notes 抓取小记"""
+    """通过本地 yuque-mcp 的 yuque_list_notes 抓取小记（内置限流保护，防高频封 IP）"""
 
     name = "MCP"
     page_size = OPENAPI_PAGE_SIZE
+    page_interval = 1.5          # 外层默认页间隔（秒），叠加请求耗时后约 2s 一发
+    min_interval = 1.5           # 通道内硬节流：任意两次 MCP tools/call 发起间隔不小于 1.5s
+    rate_limit_cooldown = 20.0   # 命中 429/限流时的冷却秒数，只冷却重试 1 次
 
     def __init__(self, timeout=25.0):
         self.timeout = timeout
         self.client = None
+        self._throttle = _IntervalThrottle(self.min_interval)
 
     def _ensure_open(self):
         if self.client is None:
             self.client = McpStdioClient(timeout=self.timeout).open()
 
+    def _call_list_notes(self, limit, page):
+        """带节流与 429 长退避的 list_notes 调用"""
+        last_exc = None
+        for attempt in range(2):
+            self._throttle.wait()
+            try:
+                return self.client.call_tool(
+                    "yuque_list_notes",
+                    {"limit": limit, "page": page, "status": 0},
+                )
+            except Exception as exc:
+                last_exc = exc
+                if _is_rate_limit_error(exc) and attempt == 0:
+                    print("  [MCP] 命中接口限流（429），冷却 %.0f 秒后重试 1 次…" % self.rate_limit_cooldown)
+                    time.sleep(self.rate_limit_cooldown)
+                    continue
+                break
+        if isinstance(last_exc, SourceError):
+            raise last_exc
+        raise SourceError("MCP 调用异常：%s" % last_exc)
+
     def preflight(self):
         try:
             self._ensure_open()
-            payload = self.client.call_tool(
-                "yuque_list_notes", {"limit": 5, "page": 1, "status": 0}
-            )
+            payload = self._call_list_notes(5, 1)
             if not isinstance(payload, dict) or "notes" not in payload:
                 raise SourceError("MCP yuque_list_notes 返回结构异常")
         except SourceError:
@@ -300,16 +347,8 @@ class McpSession:
     def fetch_page(self, offset, limit=OPENAPI_PAGE_SIZE):
         limit = max(1, min(OPENAPI_PAGE_SIZE, int(limit)))
         page = int(offset) // limit + 1
-        try:
-            self._ensure_open()
-            payload = self.client.call_tool(
-                "yuque_list_notes",
-                {"limit": limit, "page": page, "status": 0},
-            )
-        except SourceError:
-            raise
-        except Exception as exc:
-            raise SourceError("MCP 调用异常：%s" % exc)
+        self._ensure_open()
+        payload = self._call_list_notes(limit, page)
 
         if not isinstance(payload, dict) or "notes" not in payload:
             raise SourceError("MCP 返回缺少 notes 字段")

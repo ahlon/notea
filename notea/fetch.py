@@ -205,10 +205,14 @@ def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
                     break
                 except Exception as e:
                     last_err = e
+                    es = str(e).lower()
+                    is_429 = ("429" in es or "rate limit" in es or "too many" in es)
+                    wait_s = 20.0 if is_429 else RETRY_INTERVAL
                     if verbose:
-                        print("  第 %d 页抓取失败(%s)，重试 %d/%d ..."
-                              % (offset, e, attempt + 1, MAX_RETRY))
-                    time.sleep(RETRY_INTERVAL)
+                        print("  第 %d 页抓取失败(%s)，%s后重试 %d/%d ..."
+                              % (offset, e, ("限流冷却 %.0fs" % wait_s) if is_429 else "稍后",
+                                 attempt + 1, MAX_RETRY))
+                    time.sleep(wait_s)
             if last_err is not None:
                 raise last_err
 

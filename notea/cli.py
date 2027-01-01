@@ -610,7 +610,11 @@ def _run_api_fetch_channel(session_cls, label, args, start, end, strict=False):
     """执行一个非浏览器抓取通道（CLI 或 MCP），返回 (退出码, 是否已完成)"""
     from .fetch_sources import SourceError
 
-    interval = args.interval if args.interval is not None else 0.3
+    interval = args.interval if args.interval is not None else getattr(session_cls, "page_interval", 1.2)
+    min_iv = getattr(session_cls, "min_interval", 0)
+    if min_iv and interval < min_iv:
+        interval = min_iv
+        print("[%s] 已启用防封 IP 节流：间隔不低于 %.1f 秒" % (label, min_iv))
     scope = describe_period(start, end) if (start or end) else "全部小记"
     print("[%s 通道] 预检连接与 Token 鉴权…" % label)
     session = session_cls()
@@ -986,7 +990,7 @@ def build_parser():
     p_fetch.add_argument("--engine", default=None, choices=("auto", "cli", "mcp", "playwright"),
                          help="抓取通道：auto 按 CLI→MCP→Playwright 自动降级（默认），或指定单一通道；也可用环境变量 NOTEA_FETCH_ENGINE")
     p_fetch.add_argument("--interval", type=float, default=None,
-                         metavar="秒", help="每页间隔秒数（默认：CLI/MCP 通道 0.3 秒，浏览器通道 1.2 秒）")
+                         metavar="秒", help="每页间隔秒数（默认：CLI 0.8s、MCP 1.5s 防封 IP、浏览器 1.2s；通道内另有最小发起间隔节流与 429 长退避）")
     p_fetch.add_argument("--max-pages", type=int, default=None, metavar="页", help="最多抓多少页（CLI/MCP 每页 50 条，浏览器每页 20 条）")
     p_fetch.add_argument("--offset", type=int, default=0, metavar="偏移", help="起始 offset（断点续跑用）")
     p_fetch.add_argument("--full", action="store_true",
@@ -1067,7 +1071,7 @@ def build_parser():
     p_sync.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
                         help="sqlite 路径（默认 ~/.notea/~/.notea/data/notea.db）")
     p_sync.add_argument("--interval", type=float, default=None, metavar="秒",
-                        help="抓取/上传的请求间隔秒数（默认：抓取按通道自动取 0.3 或 1.2 秒，上传 1.2 秒）")
+                        help="请求间隔秒数（默认：抓取按通道取 CLI 0.8s / MCP 1.5s / 浏览器 1.2s，上传 1.2 秒）")
     p_sync.add_argument("--engine", default=None, choices=("auto", "cli", "mcp", "playwright"),
                         help="抓取步骤使用的通道（默认 auto：CLI → MCP → Playwright 自动降级）")
     p_sync.add_argument("--max-pages", type=int, default=None, metavar="页",
