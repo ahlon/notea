@@ -740,9 +740,8 @@ def build_parser():
 
 # ---------- 交互模式（REPL） ----------
 
-REPL_BANNER = """语雀小记交互模式（v%(version)s）
-直接输入子命令即可连续执行，例如：status、sync、fetch --from 2026-11、upload --dry-run
-输入 help 查看全部命令，help <命令> 看参数；输入 exit / quit 或按 Ctrl+D 退出。"""
+REPL_BANNER = """notea 交互模式（v%(version)s）
+↑/↓ 方向键选择子命令，回车执行，或直接按编号前的数字键快捷执行；q / Esc / 0 退出。"""
 
 REPL_EXIT_WORDS = {"exit", "quit", "q", ":q", "bye"}
 
@@ -855,6 +854,22 @@ def _read_menu_key(fd):
         return ""
 
 
+def _display_width(text):
+    """计算字符串在终端中的显示列宽：中文/全角算 2 列，组合字符算 0 列，其余算 1 列。"""
+    import unicodedata
+    w = 0
+    for ch in text:
+        if unicodedata.combining(ch):
+            continue
+        w += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return w
+
+
+def _pad_display(text, width):
+    """按终端显示列宽用空格补齐到 width 列（解决中英文混排左对齐错位）。"""
+    return text + " " * max(0, width - _display_width(text))
+
+
 def _select_menu(title, items):
     """显示可选菜单并返回选中的 items 索引；取消/退出请求返回 None。
 
@@ -867,15 +882,17 @@ def _select_menu(title, items):
     is_tty = sys.stdin.isatty() and sys.stdout.isatty()
     if not is_tty:
         print("\n" + title)
+        col_w = max(_display_width("%d) %s" % (i + 1, it[1])) for i in range(len(items))) + 3
         for idx, (key, label, desc) in enumerate(items, 1):
-            print("  %d) %-18s %s" % (idx, label, desc))
+            line = "  %s" % _pad_display("%d) %s" % (idx, label), col_w)
+            print(line + (desc or ""))
         while True:
             try:
-                raw = input("请选择编号或名称（q 退出）: ").strip()
+                raw = input("请选择编号或名称（0 或 q 返回/退出）: ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 return None
-            if raw.lower() in ("q", "quit", "exit"):
+            if raw == "0" or raw.lower() in ("q", "quit", "exit"):
                 return None
             if raw.isdigit() and 1 <= int(raw) <= len(items):
                 return int(raw) - 1
@@ -891,10 +908,13 @@ def _select_menu(title, items):
     out.write(title + "\n")
     out.flush()
 
+    label_col_w = max(_display_width("%d) %s" % (i + 1, items[i][1])) for i in range(n)) + 3
+
     def draw_line(i):
         key, label, desc = items[i]
         prefix = "  ❯ " if i == pos else "    "
-        text = "%s%-18s  %s" % (prefix, label, desc)
+        num_label = _pad_display("%d) %s" % (i + 1, label), label_col_w)
+        text = "%s%s%s" % (prefix, num_label, desc or "")
         if i == pos:
             return "\r\x1b[2K\x1b[36m\x1b[1m" + text + "\x1b[0m\n"
         return "\r\x1b[2K" + text + "\n"
@@ -916,7 +936,7 @@ def _select_menu(title, items):
                     pos = (pos + 1) % n
                 elif k == "enter":
                     return pos
-                elif k in ("esc", "q"):
+                elif k in ("esc", "q", "0"):
                     return None
                 elif k.isdigit():
                     num = int(k)
@@ -1179,7 +1199,7 @@ def run_repl():
     """菜单驱动的交互主循环：方向键选择子命令与执行模式，也支持切换手动输入。"""
     print(REPL_BANNER % {"version": __version__})
     while True:
-        idx = _select_menu("请选择要执行的操作（↑/↓ 选择，回车确认，或直接按数字键）：", MAIN_MENU_ITEMS)
+        idx = _select_menu("请选择要执行的操作（↑/↓ 移动，回车确认，按 1-9 数字键直选，q / 0 退出）：", MAIN_MENU_ITEMS)
         if idx is None:
             print("再见。")
             break
