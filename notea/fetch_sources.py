@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-小记抓取通道适配层：CLI → MCP → Playwright 三级降级的前两级实现
+小记抓取通道适配层：MCP → Playwright 两级降级中的 MCP 通道实现
 ==========================================================
 
-- CliSession：通过子进程调用本地 CLI（python -m notea.fetch_cli）走 OpenAPI v2 Token 接口，
-  单页 50 条，返回完整 content.abstract（与网页接口同源字段），不依赖浏览器 Cookie。
 - McpSession：通过 stdio JSON-RPC 调用本地 yuque-mcp 服务的 yuque_list_notes 工具，
   单页 50 条；返回的 content_preview 为纯文本预览，打上 _preview_only 标记供入库层防覆盖保护。
+  内置请求间隔硬节流与 429 限流冷却，降低被风控拦截或封 IP 的风险。
 
-两者都提供与 fetch.fetch_all 对接的接口：
+当 MCP 服务不存在、启动/握手失败、Token 无效、调用中途报错或被限流拦截时，
+由 cli.cmd_fetch 自动降级到 Playwright 浏览器网页抓取。
+
+McpSession 提供与 fetch.fetch_all 对接的接口：
   - page_size 属性（每页条数）
   - preflight() 预检通道可用性（失败抛 SourceError）
   - fetch_page(offset, limit) -> (has_more, notes_list)
@@ -21,7 +23,6 @@ import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -67,63 +68,7 @@ def _subprocess_env():
     return env, token
 
 
-# ---------- L1：本地 CLI 子进程 ----------
-
-
-class CliSession:
-    """通过子进程调用本地 fetch_cli 模块（OpenAPI Token 鉴权）"""
-
-    name = "CLI"
-    page_size = OPENAPI_PAGE_SIZE
-    page_interval = 0.8          # 外层默认页间隔（秒）
-    min_interval = 1.2           # 通道内硬节流：两次子进程发起间隔不小于 1.2s
-
-    def __init__(self, timeout=35.0):
-        self.timeout = timeout
-        self._throttle = _IntervalThrottle(self.min_interval)
-
-    def _call_cli(self, offset, limit):
-        env, token = _subprocess_env()
-        if not token:
-            raise SourceError("未配置 API Token（~/.notea/token 或 YUQUE_TOKEN）")
-        self._throttle.wait()
-        cmd = [
-            sys.executable, "-m", "notea.fetch_cli",
-            "--offset", str(int(offset)),
-            "--limit", str(int(limit)),
-        ]
-        try:
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True,
-                timeout=self.timeout, env=env, start_new_session=True,
-            )
-        except subprocess.TimeoutExpired:
-            raise SourceError("CLI 子进程超时（%ds）" % int(self.timeout))
-        except Exception as exc:
-            raise SourceError("CLI 子进程启动失败：%s" % exc)
-
-        out = (proc.stdout or "").strip()
-        try:
-            payload = json.loads(out.splitlines()[-1]) if out else {}
-        except Exception:
-            payload = {}
-        if proc.returncode != 0 or not payload.get("ok"):
-            err = payload.get("error") or ("rc_%d" % proc.returncode)
-            detail = payload.get("detail") or (proc.stderr or "")[-160:]
-            raise SourceError("CLI 抓取失败（%s）%s" % (err, detail))
-        return payload["has_more"], payload["notes"]
-
-    def preflight(self):
-        self._call_cli(0, 1)
-
-    def fetch_page(self, offset, limit=OPENAPI_PAGE_SIZE):
-        return self._call_cli(offset, limit)
-
-    def close(self):
-        pass
-
-
-# ---------- L2：本地 MCP（stdio JSON-RPC）服务 ----------
+# ---------- 本地 MCP（stdio JSON-RPC）服务 ----------
 
 
 def resolve_mcp_command():

@@ -608,8 +608,6 @@ def _print_fetch_summary(res, start, end, channel_label, elapsed=None):
 
 def _run_api_fetch_channel(session_cls, label, args, start, end, strict=False):
     """执行一个非浏览器抓取通道（CLI 或 MCP），返回 (退出码, 是否已完成)"""
-    from .fetch_sources import SourceError
-
     interval = args.interval if args.interval is not None else getattr(session_cls, "page_interval", 1.2)
     min_iv = getattr(session_cls, "min_interval", 0)
     if min_iv and interval < min_iv:
@@ -621,10 +619,11 @@ def _run_api_fetch_channel(session_cls, label, args, start, end, strict=False):
     t0 = time.time()
     try:
         session.preflight()
-    except SourceError as exc:
+    except Exception as exc:
+        # MCP 未安装/启动失败/握手异常/Token 无效等任意异常都视为预检未通过
         session.close()
         print("[%s 通道] 预检未通过：%s%s" % (
-            label, exc, "。" if strict else "，准备降级下一通道。"
+            label, exc, "。" if strict else "，准备降级 Playwright 浏览器通道。"
         ))
         return (3, False) if strict else (0, False)
 
@@ -648,7 +647,7 @@ def _run_api_fetch_channel(session_cls, label, args, start, end, strict=False):
     except Exception as exc:
         print("[%s 通道] 抓取中断：%s" % (label, exc))
         print("已入库的数据已保存（按 id 幂等），%s" % (
-            "本次命令失败退出。" if strict else "接下来自动降级下一通道重新执行，不会重复计数已覆盖数据。"
+            "本次命令失败退出。" if strict else "接下来自动降级 Playwright 浏览器通道重新执行（不会重复覆盖已有正文）。"
         ))
         session.close()
         return (3, False) if strict else (3, False)
@@ -660,24 +659,22 @@ def _run_api_fetch_channel(session_cls, label, args, start, end, strict=False):
 
 
 def cmd_fetch(args):
-    """抓取入口：默认按 CLI → MCP → Playwright 顺序自动降级；--engine 可指定单一通道"""
+    """抓取入口：默认按 MCP → Playwright 两级自动降级；--engine 可指定单一通道"""
     start = normalize_month(args.start)
     end = normalize_month(args.end)
     if start and end and start > end:
         print("起始月份不能晚于结束月份：%s > %s" % (start, end))
         return 1
 
-    from .fetch_sources import CliSession, McpSession
+    from .fetch_sources import McpSession
 
     engine = (getattr(args, "engine", None)
               or os.environ.get("NOTEA_FETCH_ENGINE", "").strip().lower()
               or "auto")
+    if engine not in ("auto", "mcp", "playwright"):
+        print("抓取通道 %s 已废弃（现为 MCP → Playwright 两级），按 auto 处理。" % engine)
+        engine = "auto"
 
-    if engine in ("auto", "cli"):
-        strict = engine == "cli"
-        rc, done = _run_api_fetch_channel(CliSession, "CLI(OpenAPI Token)", args, start, end, strict=strict)
-        if done or strict:
-            return rc
     if engine in ("auto", "mcp"):
         strict = engine == "mcp"
         rc, done = _run_api_fetch_channel(McpSession, "MCP(yuque-mcp)", args, start, end, strict=strict)
@@ -922,9 +919,9 @@ def cmd_status(args):
         print("最近月份：" + "，".join("%s %d 条" % (m, c) for m, c in rows))
     print("登录状态：%s" % _describe_login_state())
     token_ok = bool(api.load_token())
-    print("API Token：%s（用于 CLI/MCP 小记抓取与上传知识库）"
-          % ("已配置，无需浏览器登录即可抓取" if token_ok else "未配置，抓取将降级到 Playwright 浏览器"))
-    print("抓取通道：CLI(OpenAPI Token) → MCP(yuque-mcp) → Playwright（默认 auto 自动降级）")
+    print("API Token：%s"
+          % ("已配置（MCP 抓取优先走 Token 免登录；上传知识库也用它）" if token_ok else "未配置（MCP 无法鉴权，抓取将直接使用 Playwright）"))
+    print("抓取通道：MCP(yuque-mcp) → Playwright（默认 auto 自动降级）")
     return 0
 
 
@@ -981,17 +978,17 @@ def build_parser():
     p_login.set_defaults(func=cmd_login)
 
     p_fetch = sub.add_parser("fetch", help="抓取小记写入 sqlite",
-                             description="抓取小记写入 sqlite（默认 CLI → MCP → Playwright 自动降级）")
+                             description="抓取小记写入 sqlite（默认 MCP → Playwright 自动降级）")
     p_fetch.add_argument("--from", "--start", dest="start", metavar="YYYY-MM",
                          help="起始月份（含边界月，可写 YYYY-MM-DD）")
     p_fetch.add_argument("--to", "--end", dest="end", metavar="YYYY-MM",
                          help="结束月份（含边界月，可写 YYYY-MM-DD）")
     p_fetch.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径（默认 ~/.notea/data/notea.db）")
-    p_fetch.add_argument("--engine", default=None, choices=("auto", "cli", "mcp", "playwright"),
-                         help="抓取通道：auto 按 CLI→MCP→Playwright 自动降级（默认），或指定单一通道；也可用环境变量 NOTEA_FETCH_ENGINE")
+    p_fetch.add_argument("--engine", default=None, choices=("auto", "mcp", "playwright"),
+                         help="抓取通道：auto 按 MCP→Playwright 自动降级（默认），或指定 mcp / playwright 单一通道；也可用环境变量 NOTEA_FETCH_ENGINE")
     p_fetch.add_argument("--interval", type=float, default=None,
-                         metavar="秒", help="每页间隔秒数（默认：CLI 0.8s、MCP 1.5s 防封 IP、浏览器 1.2s；通道内另有最小发起间隔节流与 429 长退避）")
-    p_fetch.add_argument("--max-pages", type=int, default=None, metavar="页", help="最多抓多少页（CLI/MCP 每页 50 条，浏览器每页 20 条）")
+                         metavar="秒", help="每页间隔秒数（默认：MCP 通道 1.5s 防封 IP，浏览器通道 1.2s；另有最小发起间隔节流与 429 长退避）")
+    p_fetch.add_argument("--max-pages", type=int, default=None, metavar="页", help="最多抓多少页（MCP 每页 50 条，浏览器每页 20 条）")
     p_fetch.add_argument("--offset", type=int, default=0, metavar="偏移", help="起始 offset（断点续跑用）")
     p_fetch.add_argument("--full", action="store_true",
                          help="全量模式：翻完所有页（默认是增量，遇到无变化即停）")
@@ -1071,9 +1068,9 @@ def build_parser():
     p_sync.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
                         help="sqlite 路径（默认 ~/.notea/~/.notea/data/notea.db）")
     p_sync.add_argument("--interval", type=float, default=None, metavar="秒",
-                        help="请求间隔秒数（默认：抓取按通道取 CLI 0.8s / MCP 1.5s / 浏览器 1.2s，上传 1.2 秒）")
-    p_sync.add_argument("--engine", default=None, choices=("auto", "cli", "mcp", "playwright"),
-                        help="抓取步骤使用的通道（默认 auto：CLI → MCP → Playwright 自动降级）")
+                        help="请求间隔秒数（默认：抓取按通道取 MCP 1.5s / 浏览器 1.2s，上传 1.2 秒）")
+    p_sync.add_argument("--engine", default=None, choices=("auto", "mcp", "playwright"),
+                        help="抓取步骤使用的通道（默认 auto：MCP → Playwright 自动降级）")
     p_sync.add_argument("--max-pages", type=int, default=None, metavar="页",
                         help="抓取最多翻多少页（调试用）")
     p_sync.add_argument("--force", action="store_true",
