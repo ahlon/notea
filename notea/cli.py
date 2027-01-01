@@ -241,6 +241,17 @@ def open_notes_session(pw, headless):
     return ctx, page
 
 
+def _popup_login_browser():
+    """任务过程中遇到需要登录/授权时，直接弹出浏览器语雀登录页并等待完成（最长等 5 分钟）。"""
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            return do_login(pw, wait_seconds=300)
+    except Exception as exc:
+        print("弹出登录授权页失败：%s" % exc, file=sys.stderr)
+        return False
+
+
 def cmd_login(args):
     from playwright.sync_api import sync_playwright
 
@@ -268,7 +279,7 @@ def cmd_fetch(args):
         if state == "unauth":
             print("登录态已失效（%s）。" % detail)
             if args.no_auto_login:
-                print("已指定 --no-auto-login，跳过自动登录。请手动执行：notea login")
+                print("已指定 --no-auto-login，跳过自动弹登录窗口。")
                 ctx.close()
                 return 2
             print("自动进入登录流程，登录成功后接着同步……")
@@ -395,9 +406,10 @@ def cmd_upload(args):
         print("范围：全部月份")
 
     if not api.load_token():
-        print("没有找到语雀 token。任选一种方式提供：")
-        print("  1. 环境变量 YUQUE_TOKEN=xxx")
-        print("  2. 写入 ~/.notea/token（一行纯文本）")
+        print("上传接口缺少访问凭证（API Token），正在弹出浏览器登录授权页面……")
+        _popup_login_browser()
+        print("网页登录流程结束。若上传仍提示 401，请将语雀 API Token 写入 ~/.notea/token（或设环境变量 YUQUE_TOKEN）。")
+        print("Token 获取入口：语雀「设置 → Token」。")
         return 2
 
     try:
@@ -409,7 +421,9 @@ def cmd_upload(args):
     except api.YuqueError as exc:
         print("上传中断：%s" % exc)
         if exc.status == 401:
-            print("提示：token 无效或已过期，换成新的 X-Auth-Token 再试。")
+            print("登录凭证已失效（401），正在弹出浏览器登录授权页面……")
+            _popup_login_browser()
+            print("若上传接口仍提示 401，说明是 API Token 过期，请在语雀「设置 → Token」重新生成后更新到 ~/.notea/token。")
         elif exc.status == 429:
             print("提示：被限流了，等几分钟重跑，已上传的部分不会重复处理。")
         return 3
@@ -512,6 +526,37 @@ def cmd_sync(args):
     return 0
 
 
+def _describe_login_state():
+    """检查本地浏览器 profile 里的语雀 Cookie 是否存在且未过期（只读，不启动浏览器）。"""
+    import sqlite3
+    cookie_db = None
+    for cand in (PROFILE_DIR / "Default" / "Cookies",
+                 PROFILE_DIR / "Default" / "Network" / "Cookies"):
+        if cand.exists():
+            cookie_db = cand
+            break
+    if cookie_db is None:
+        return "未登录（抓取或上传需要登录时会自动弹出授权页面）"
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % cookie_db, uri=True)
+        try:
+            now_ts = time.time()
+            rows = conn.execute(
+                "SELECT expires_utc FROM cookies WHERE host_key LIKE '%yuque.com%'"
+            ).fetchall()
+        finally:
+            conn.close()
+        valid = [r[0] / 1000000.0 - 11644473600 for r in rows if r[0] > 0]
+        if not valid:
+            return "已保存登录目录但无有效 Cookie（需要时会自动弹出登录授权页）"
+        if max(valid) > now_ts:
+            exp_str = time.strftime("%Y-%m-%d", time.localtime(max(valid)))
+            return "已登录（Cookie 未过期，最长有效至 %s；失效时会自动弹登录页）" % exp_str
+        return "登录凭证已过期（下次抓取或上传需要登录时会自动弹出登录页）"
+    except Exception:
+        return "已保存登录目录 " + str(PROFILE_DIR) + "（有效性将在下次抓取时自动检测）"
+
+
 def cmd_status(args):
     """查看数据库统计、最近月份与登录态（合并原 stats 子命令）"""
     import sqlite3
@@ -539,7 +584,7 @@ def cmd_status(args):
           % (total, with_tags, min_local, latest))
     if rows:
         print("最近月份：" + "，".join("%s %d 条" % (m, c) for m, c in rows))
-    print("登录态：%s" % ("已保存 " + str(PROFILE_DIR) if PROFILE_DIR.exists() else "未登录"))
+    print("登录状态：%s" % _describe_login_state())
     return 0
 
 
@@ -818,8 +863,7 @@ MAIN_MENU_ITEMS = [
     ("fetch",  "抓取 fetch",      "把语雀小记抓到本地 sqlite 数据库"),
     ("export", "导出 export",     "生成按月 HTML + Markdown 文件"),
     ("upload", "上传 upload",     "把导出的 Markdown 增量上传到语雀"),
-    ("status", "状态 status",     "查看库内条数、最近月份与登录态"),
-    ("login",  "登录 login",      "弹出浏览器扫码登录（登录失效时用）"),
+    ("status", "状态 status",     "查看库内条数、最近月份与登录状态"),
     ("manual", "手动",             "进入提示符直接敲子命令（输 menu 返回菜单）"),
     ("help",   "帮助 help",       "查看全部子命令说明"),
     ("exit",   "退出",            "退出交互模式（也可按 q / Esc / Ctrl+D）"),
@@ -882,9 +926,11 @@ def _select_menu(title, items):
     is_tty = sys.stdin.isatty() and sys.stdout.isatty()
     if not is_tty:
         print("\n" + title)
-        col_w = max(_display_width("%d. %s" % (i + 1, it[1])) for i in range(len(items))) + 3
-        for idx, (key, label, desc) in enumerate(items, 1):
-            line = "  %s" % _pad_display("%d. %s" % (idx, label), col_w)
+        def _num(i):
+            return 0 if items[i][0] == "back" else i + 1 - sum(1 for j in range(i) if items[j][0] == "back")
+        col_w = max(_display_width("%d. %s" % (_num(i), items[i][1])) for i in range(len(items))) + 3
+        for i, (key, label, desc) in enumerate(items):
+            line = "  %s" % _pad_display("%d. %s" % (_num(i), label), col_w)
             print(line + (desc or ""))
         while True:
             try:
@@ -910,12 +956,15 @@ def _select_menu(title, items):
     out.write(title + "\n")
     out.flush()
 
-    label_col_w = max(_display_width("%d. %s" % (i + 1, items[i][1])) for i in range(n)) + 3
+    def _num(i):
+        return 0 if items[i][0] == "back" else i + 1 - sum(1 for j in range(i) if items[j][0] == "back")
+
+    label_col_w = max(_display_width("%d. %s" % (_num(i), items[i][1])) for i in range(n)) + 3
 
     def draw_line(i):
         key, label, desc = items[i]
         prefix = "  ❯ " if i == pos else "    "
-        num_label = _pad_display("%d. %s" % (i + 1, label), label_col_w)
+        num_label = _pad_display("%d. %s" % (_num(i), label), label_col_w)
         text = "%s%s%s" % (prefix, num_label, desc or "")
         if i == pos:
             return "\r\x1b[2K\x1b[36m\x1b[1m" + text + "\x1b[0m\n"
@@ -1016,25 +1065,22 @@ def _ask_range():
     return start, end
 def _wizard_args(choice_key):
     """根据主菜单选项生成最终子命令参数列表；返回 None 表示用户取消/返回主菜单。"""
-    if choice_key in ("status", "login", "help"):
+    if choice_key in ("status", "help"):
         return [choice_key]
 
     if choice_key == "sync":
         items = [
-            ("inc",   "增量同步",       "只抓新的，只导和传有变化的月份（日常推荐）"),
-            ("dry",   "增量预览",       "先完整跑一遍流程，但不真正上传修改语雀（--dry-run）"),
-            ("range", "时间段同步",     "指定起止月份，只同步该时间段内的数据"),
-            ("full",  "全量同步",       "全量抓取 + 全部重写导出 + 全部重传（兜底用）"),
-            ("back",  "返回主菜单",     ""),
+            ("inc",   "增量同步",     "只抓新的，只导和传有变化的月份（日常推荐）"),
+            ("range", "时间段同步",   "指定起止月份，只同步该时间段内的数据"),
+            ("full",  "全量同步",     "全量抓取 + 全部重写导出 + 全部重传（兜底用）"),
+            ("back",  "返回主菜单",   "按数字键 0 返回"),
         ]
-        i = _select_menu("【一键同步】请选择同步方式：", items)
+        i = _select_menu("【同步】请选择同步方式：", items)
         if i is None or items[i][0] == "back":
             return None
         kind = items[i][0]
         if kind == "inc":
             return ["sync"]
-        if kind == "dry":
-            return ["sync", "--dry-run"]
         if kind == "full":
             return ["sync", "--full"]
         rng = _ask_range()
@@ -1048,10 +1094,10 @@ def _wizard_args(choice_key):
 
     if choice_key == "fetch":
         items = [
-            ("inc",   "增量抓取",       "遇到整页无变化即停（日常推荐）"),
-            ("range", "时间段抓取",     "只抓指定起止月份的小记"),
-            ("full",  "全量抓取",       "翻完所有历史页，补回漏抓数据（--full）"),
-            ("back",  "返回主菜单",     ""),
+            ("inc",   "增量抓取",     "遇到整页无变化即停（日常推荐）"),
+            ("range", "时间段抓取",   "只抓指定起止月份的小记"),
+            ("full",  "全量抓取",     "翻完所有历史页，补回漏抓数据（--full）"),
+            ("back",  "返回主菜单",   "按数字键 0 返回"),
         ]
         i = _select_menu("【抓取小记】请选择抓取范围：", items)
         if i is None or items[i][0] == "back":
@@ -1072,23 +1118,34 @@ def _wizard_args(choice_key):
 
     if choice_key == "export":
         items = [
-            ("inc",   "增量导出",       "按内容指纹只重写有变化的月份（默认）"),
-            ("full",  "全量重写导出",   "强制重写全部月份文件（--full）"),
-            ("back",  "返回主菜单",     ""),
+            ("inc",   "增量导出",     "按内容指纹只重写有变化的月份（默认）"),
+            ("range", "时间段导出",   "只导出指定起止月份的小记并生成对应索引"),
+            ("full",  "全量重写导出", "强制重写全部月份文件（--full）"),
+            ("back",  "返回主菜单",   "按数字键 0 返回"),
         ]
         i = _select_menu("【导出文件】请选择导出方式：", items)
         if i is None or items[i][0] == "back":
             return None
         kind = items[i][0]
-        return ["export", "--full"] if kind == "full" else ["export"]
+        if kind == "inc":
+            return ["export"]
+        if kind == "full":
+            return ["export", "--full"]
+        rng = _ask_range()
+        if not rng:
+            return None
+        start, end = rng
+        args = ["export", "--from", start]
+        if end:
+            args += ["--to", end]
+        return args
 
     if choice_key == "upload":
         items = [
-            ("inc",   "增量上传",       "只上传正文有变化的月份（默认）"),
-            ("dry",   "预览差异",       "只显示会新建/更新哪些月份，不改语雀（--dry-run）"),
-            ("range", "指定范围重传",   "强制重传指定月份区间的文档"),
-            ("full",  "全量重传",       "全部月份强制重新上传（--full）"),
-            ("back",  "返回主菜单",     ""),
+            ("inc",   "增量上传",     "只上传正文有变化的月份（默认）"),
+            ("range", "指定范围重传", "强制重传指定月份区间的文档"),
+            ("full",  "全量重传",     "全部月份强制重新上传（--full）"),
+            ("back",  "返回主菜单",   "按数字键 0 返回"),
         ]
         i = _select_menu("【上传到语雀】请选择上传方式：", items)
         if i is None or items[i][0] == "back":
@@ -1096,8 +1153,6 @@ def _wizard_args(choice_key):
         kind = items[i][0]
         if kind == "inc":
             return ["upload"]
-        if kind == "dry":
-            return ["upload", "--dry-run"]
         if kind == "full":
             return ["upload", "--full"]
         rng = _ask_range()
@@ -1112,7 +1167,7 @@ def _wizard_args(choice_key):
     return None
 
 
-def _wait_return_key(prompt="按回车（或任意键）返回主菜单…"):
+def _wait_return_key(prompt="按任意键返回菜单…"):
     """status / help 等查看类命令执行完后停留在结果页，等用户按键后再返回菜单。"""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
@@ -1226,7 +1281,7 @@ def run_repl():
     """菜单驱动的交互主循环：方向键选择子命令与执行模式，也支持切换手动输入。"""
     print(REPL_BANNER % {"version": __version__})
     while True:
-        idx = _select_menu("请选择要执行的操作（↑/↓ 移动，回车确认，按 1-9 数字键直选，q / 0 退出）：", MAIN_MENU_ITEMS)
+        idx = _select_menu("请选择要执行的操作（↑/↓ 移动，回车确认，按数字键直选，q / 0 退出）：", MAIN_MENU_ITEMS)
         if idx is None:
             print("再见。")
             break
@@ -1243,7 +1298,7 @@ def run_repl():
         args_list = _wizard_args(key)
         if args_list:
             _exec_tokens(args_list)
-            if args_list[0] in ("status", "help", "login"):
+            if args_list[0] in ("status", "help"):
                 _wait_return_key()
 
 
