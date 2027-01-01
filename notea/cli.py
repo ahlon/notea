@@ -188,6 +188,45 @@ def probe_login(page, timeout_ms=9000):
     return "ok", "200"
 
 
+def probe_login_api(ctx, timeout_ms=8000):
+    """
+    用浏览器上下文自带的 HTTP 客户端（共享全部 cookie，含 httpOnly）直接请求小记接口：
+    - 不受当前页面 URL 是否在 /login、是否 SPA 原地登录的限制，纯后台请求不改页面、不打断用户输入；
+    - 不受 CORS 限制，原生支持 timeout。
+    返回 (state, detail)：state = "ok" | "unauth" | "error"
+    """
+    url = (
+        "%s?offset=0&q=&filter_type=all&status=0&merge_dynamic_data=0"
+        "&order=%s&with_pinned_notes=true&limit=1"
+    )
+    from .common import DEFAULT_ORDER
+    url = url % (API_BASE, DEFAULT_ORDER)
+    try:
+        resp = ctx.request.get(
+            url,
+            headers={"Referer": NOTES_URL},
+            timeout=timeout_ms,
+        )
+        status = resp.status
+        if status in (401, 403):
+            return "unauth", "http_%d" % status
+        if status == 200:
+            try:
+                data = resp.json()
+                if isinstance(data, dict) and ("notes" in data or "data" in data or "has_more" in data):
+                    return "ok", "200"
+            except Exception:
+                pass
+            # 200 但返回了 HTML 登录页等异常内容
+            return "unauth", "返回非预期内容"
+        return "error", "http_%d" % status
+    except Exception as exc:
+        msg = str(exc).splitlines()[0][:80]
+        if "Timeout" in msg or "timeout" in msg:
+            return "error", "探测超时"
+        return "error", msg
+
+
 def safe_goto(page, url, tries=3):
     """
     打开页面。首次启动浏览器可能很慢，所以用 commit + 重试，
@@ -276,86 +315,70 @@ def do_login(pw, wait_seconds=600, keep_open=False, out_ctx=None):
         page = ctx.new_page()
     safe_goto(page, LOGIN_URL)
 
-    print("浏览器已打开，请在窗口里登录语雀（扫码或账号密码都行）。")
-    print("登录成功后会自动继续，无需手动关闭窗口；最长等 %d 秒（也可按 Ctrl+C 取消）。" % wait_seconds)
+    print("浏览器已打开，请在【notea 刚弹出的这个独立浏览器窗口】里扫码登录语雀。")
+    print("（提示：你自己平时的 Chrome / Safari 已登录不共享到这个窗口，两边登录态独立；若你已在弹出的窗口登录但页面未跳转，程序也会自动识别）")
+    print("登录成功后自动继续，无需手动关闭窗口；最长等 %d 秒（也可按 Ctrl+C 取消）。" % wait_seconds)
     deadline = time.time() + wait_seconds
     last_status = None
     last_report_ts = 0.0
-    last_nav_ts = 0.0
     succeeded = False
+    last_probe_ts = 0.0
     try:
         while time.time() < deadline:
             page = _active_page(ctx)
             if page is None:
-                # 可能是页面正在跳转导航，稍等再确认一次是否真被全部关掉
                 time.sleep(1.5)
                 page = _active_page(ctx)
                 if page is None:
                     print("检测到登录浏览器窗口已全部关闭，结束登录等待。")
                     break
 
-            url = page.url or ""
-            if "yuque.com" not in url.lower() or _is_login_flow_url(url):
-                status_msg = "等待登录授权跳转…"
-                now_ts = time.time()
+            now_ts = time.time()
+            # 核心修复：无论 URL 是否仍停在 /login（原地 SPA 登录/新窗口授权完原页局部刷新），都定期后台探测 cookie 是否已生效
+            if now_ts - last_probe_ts >= 4.0:
+                last_probe_ts = now_ts
+                state, detail = probe_login_api(ctx, timeout_ms=8000)
+                if state == "ok":
+                    print("检测到登录态已生效！正在切换到小记页面…")
+                    try:
+                        if not page.is_closed():
+                            page.goto(NOTES_URL, wait_until="domcontentloaded", timeout=15000)
+                    except Exception as exc:
+                        print("  跳转小记页提示（不影响登录结果）：%s" % str(exc).splitlines()[0][:60])
+                    print("登录成功，登录态已保存到：%s" % PROFILE_DIR)
+                    succeeded = True
+                    if out_ctx is not None:
+                        out_ctx["ctx"] = ctx
+                        out_ctx["page"] = _active_page(ctx) or page
+                    return True
+
+                url_now = ""
+                try:
+                    url_now = page.url or ""
+                except Exception:
+                    pass
+                if state == "unauth":
+                    status_msg = "窗口内尚未完成语雀登录（%s）" % detail
+                else:
+                    status_msg = "正在探测登录状态（%s）" % detail
+
                 if status_msg != last_status or now_ts - last_report_ts >= 20:
-                    print("  %s（当前页面：%s）" % (status_msg, url[:70] or "about:blank"))
+                    print("  %s | 当前窗口页面：%s" % (status_msg, url_now[:65] or "about:blank"))
                     last_status = status_msg
                     last_report_ts = now_ts
-                time.sleep(2)
-                continue
 
-            # 已离开登录流程页且属于语雀：先原地探测小记接口（不导航页面），避免打断回调收尾
-            state, detail = probe_login(page, timeout_ms=9000)
-            if state == "ok":
-                # 确保当前确实落到小记页上下文一次，供后续抓取直接使用
-                if "/dashboard/notes" not in (page.url or ""):
-                    try:
-                        page.goto(NOTES_URL, wait_until="domcontentloaded", timeout=20000)
-                        st2, _ = probe_login(page, timeout_ms=9000)
-                        if st2 != "ok":
-                            # 小记页直达探测偶发异常但刚才接口已通，视为成功，交给后续任务自己处理
-                            pass
-                    except Exception:
-                        pass
-                print("登录成功，登录态已保存到：%s" % PROFILE_DIR)
-                succeeded = True
-                if out_ctx is not None:
-                    out_ctx["ctx"] = ctx
-                    out_ctx["page"] = _active_page(ctx) or page
-                return True
-
-            if state == "unauth":
-                # 未授权且不在登录页：若距上次导航超过 12 秒且不在小记页，导航一次到小记页建立接口上下文
-                now_ts = time.time()
-                if "/dashboard/notes" not in url and now_ts - last_nav_ts >= 12:
-                    last_nav_ts = now_ts
-                    print("  已离开登录页但小记接口暂未就绪（%s），正在打开小记页建立登录会话…" % detail)
-                    try:
-                        page.goto(NOTES_URL, wait_until="domcontentloaded", timeout=15000)
-                    except Exception as exc:
-                        print("  打开小记页未完成（%s），稍后重试…" % str(exc).splitlines()[0][:60])
-                status_msg = "已登录网页，但小记接口返回 %s，继续自动重试（若一直停留请扫码确认登录完成）" % detail
-            else:
-                status_msg = "小记接口探测中（%s），自动重试中…" % detail
-
-            now_ts = time.time()
-            if status_msg != last_status or now_ts - last_report_ts >= 15:
-                print("  " + status_msg)
-                last_status = status_msg
-                last_report_ts = now_ts
-            time.sleep(2.5)
+            time.sleep(1.5)
     except KeyboardInterrupt:
         print("\n已取消登录等待。")
     finally:
         if succeeded and keep_open:
-            pass  # 交给调用方继续复用同一个浏览器会话，不关闭
+            pass  # 保留已登录的浏览器上下文交给调用方继续复用
         else:
             print("正在关闭登录浏览器窗口…")
             _close_ctx_quietly(ctx)
 
     if not succeeded:
-        print("未获取到有效的小记登录态。可稍后重试（抓取时也会自动重弹登录窗口）。")
+        print("未获取到有效的小记登录态（已超时或取消）。")
     return False
 
 
