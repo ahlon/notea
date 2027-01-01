@@ -861,7 +861,7 @@ def _run_inline_command(tokens):
 MAIN_MENU_ITEMS = [
     ("sync",   "同步 sync",       "依次完成 抓取 → 导出 → 上传"),
     ("fetch",  "抓取 fetch",      "把语雀小记抓到本地 sqlite 数据库"),
-    ("export", "导出 export",     "生成按月 HTML + Markdown 文件"),
+    ("export", "导出 export",     "从本地 sqlite 数据库导出生成 HTML + Markdown 文件"),
     ("upload", "上传 upload",     "把导出的 Markdown 增量上传到语雀"),
     ("status", "状态 status",     "查看库内条数、最近月份与登录状态"),
     ("manual", "手动",             "进入提示符直接敲子命令（输 menu 返回菜单）"),
