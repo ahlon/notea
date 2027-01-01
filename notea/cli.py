@@ -814,13 +814,13 @@ def _run_inline_command(tokens):
 # ---- 菜单选择组件 ----
 
 MAIN_MENU_ITEMS = [
-    ("sync",   "一键同步 sync",   "依次完成 抓取 → 导出 → 上传"),
+    ("sync",   "同步 sync",       "依次完成 抓取 → 导出 → 上传"),
     ("fetch",  "抓取 fetch",      "把语雀小记抓到本地 sqlite 数据库"),
     ("export", "导出 export",     "生成按月 HTML + Markdown 文件"),
     ("upload", "上传 upload",     "把导出的 Markdown 增量上传到语雀"),
     ("status", "状态 status",     "查看库内条数、最近月份与登录态"),
     ("login",  "登录 login",      "弹出浏览器扫码登录（登录失效时用）"),
-    ("manual", "手动输入命令",     "进入提示符直接敲子命令（输 menu 返回菜单）"),
+    ("manual", "手动",             "进入提示符直接敲子命令（输 menu 返回菜单）"),
     ("help",   "帮助 help",       "查看全部子命令说明"),
     ("exit",   "退出",            "退出交互模式（也可按 q / Esc / Ctrl+D）"),
 ]
