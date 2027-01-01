@@ -4,7 +4,7 @@
 
 
 
-* 抓取：在已登录语雀的浏览器会话中分页请求网页 API，边抓边入库（幂等，可中断续跑）
+* 抓取：默认按 **CLI（OpenAPI Token）→ MCP（yuque-mcp）→ Playwright（浏览器）** 顺序自动降级，前两级不依赖浏览器 Cookie；边抓边入库（按 id 幂等，可中断续跑）
 
 * 存储：单文件 sqlite，字段与语雀原始结构对应，可直接用 SQL /pandas/ AI 处理
 
@@ -81,7 +81,9 @@ notea/
 │   ├── __main__.py     # 支持 python3 -m notea
 │   ├── cli.py          # 唯一 CLI 入口：参数解析、子命令分发、退出码
 │   ├── common.py       # 共享基础：路径常量、备份、月份/时间工具、建表与写库
-│   ├── fetch.py        # 抓取逻辑：浏览器会话中分页抓取 → sqlite
+│   ├── fetch.py        # 抓取主循环与入库调度（兼容适配器与浏览器会话）
+│   ├── fetch_cli.py    # 内置小记 CLI（OpenAPI v2 /notes + Token，单页 50 条，JSON 输出）
+│   ├── fetch_sources.py # CLI 子进程 / MCP(stdio yuque-mcp) 通道适配器
 │   ├── export.py       # 导出逻辑：按月 HTML + Markdown（纯函数 export_notes）
 │   ├── api.py          # 语雀 OpenAPI 客户端（上传用）
 │   └── upload.py       # Markdown 增量上传（三级漏斗：stat → 哈希 → 接口写）
@@ -123,7 +125,14 @@ notea/
 
 ## 一、抓取数据
 
-语雀小记没有公开 OpenAPI，只能带网页登录 cookie 调用内部接口。`notea` 用 Playwright 的持久化 profile 保存登录态：**本机登录一次，之后纯命令行增量同步**。
+抓取支持三级通道自动降级（默认 `--engine auto`）：
+
+1. **CLI（默认首选）**：通过子进程调用内置 CLI `python -m notea.fetch_cli`，走语雀 OpenAPI v2 `GET /api/v2/notes`（`X-Auth-Token` 鉴权，Token 取自 `~/.notea/token` 或 `YUQUE_TOKEN`）。**无需浏览器 Cookie，不弹登录窗**；单页 **50 条**，默认按 `content_updated_at` 降序（增量与时间段提前停止逻辑与网页接口一致），返回的 `content.abstract` 与网页接口同源。实测单页约 0.7s，日常增量通常几秒完成，万条级全量约 3–4 分钟。
+   > 说明：本机常见的通用 `yuque` CLI 只面向知识库文档（repos/docs），不支持小记列表，因此项目内置了专用的小记 OpenAPI CLI。
+2. **MCP（第一级降级）**：CLI 预检失败或中途异常时自动降级到本地 `yuque-mcp` stdio 服务（通过 JSON-RPC 调 `yuque_list_notes` 工具，单页 50 条）。该工具为节省 token 只返回纯文本预览 `content_preview`，notea 入库时对它启用防降级保护：**只更新元数据，不会用它覆盖库内已有的更长正文**（新出现的 id 会先记录预览，下次 CLI 正常抓取时自动补齐完整摘要）。可通过环境变量 `NOTEA_MCP_BIN` 指定自定义 MCP 启动命令。
+3. **Playwright（最终兜底）**：前两级都不可用（如未配置 API Token 或接口异常）时，自动回退到浏览器网页接口；cookie 失效时自动弹出浏览器登录授权页，登录态保存在 `~/.notea/auth.json`（600 权限）并自动注入。
+
+如需锁定某一个通道（不自动降级），可传 `--engine cli` / `--engine mcp` / `--engine playwright`，或设环境变量 `NOTEA_FETCH_ENGINE`。
 
 ### 1.0 命令行同步（推荐）
 
@@ -158,9 +167,9 @@ notea status                             # 看库里多少条、最近几个月�
 
 | 模式 | 命令 | 停止条件 | 典型耗时 |
 | --- | --- | --- | --- |
-| 增量（默认） | `fetch` | 某整页都没有新增或修改，就停 | 十几秒 |
-| 全量 | `fetch --full` | 翻完所有页 | 约 9 分钟 |
-| 时间段 | `fetch --from/--to` | 整页更新时间早于起始月就停 | 半分钟到 1 分钟 |
+| 增量（默认） | `fetch` | 某整页都没有新增或修改，就停 | CLI/MCP 通常几秒；Playwright 十几秒 |
+| 全量 | `fetch --full` | 翻完所有页 | CLI 约 3–4 分钟；Playwright 约 9–12 分钟 |
+| 时间段 | `fetch --from/--to` | 整页更新时间早于起始月就停 | 通常几秒到半分钟 |
 
 - 日常就用默认的**增量**：只处理有新内容或改过的部分，库内旧数据不会被动。
 - 换了电脑、怀疑漏抓、或做过大范围回改，跑一次 `--full` 兜底。
@@ -170,14 +179,15 @@ notea status                             # 看库里多少条、最近几个月�
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
+| `--engine` | `auto` | `auto` 按 CLI → MCP → Playwright 自动降级；也可指定 `cli` / `mcp` / `playwright` 锁定单通道 |
 | `--full` | 关 | 全量模式，翻完所有页 |
 | `--from` / `--to` | 不限 | 按创建时间筛，格式 `YYYY-MM` 或 `YYYY-MM-DD`，边界月包含 |
 | `--db` | `~/.notea/data/notea.db` | 目标数据库 |
-| `--interval` | `1.2` | 每页间隔秒数，**不要低于 1** |
-| `--max-pages` | 不限 | 最多抓几页（每页 20 条） |
+| `--interval` | 自动 | 每页间隔秒数（默认 CLI/MCP 为 `0.3`，Playwright 浏览器通道为 `1.2`；显式传入则优先采用你的值） |
+| `--max-pages` | 不限 | 最多抓几页（CLI/MCP 每页 50 条，Playwright 每页 20 条） |
 | `--offset` | `0` | 起始 offset，断点续跑用 |
-| `--show` | 关 | 显示浏览器窗口，排查问题时看页面 |
-| `--no-auto-login` | 关 | 登录失效时只提示，不自动弹出登录窗口 |
+| `--show` | 关 | 显示浏览器窗口，排查问题时看页面（仅 Playwright 通道生效） |
+| `--no-auto-login` | 关 | 兜底浏览器抓取登录失效时只提示，不自动弹出登录窗口 |
 | `--login-wait` | 300 | 自动登录最长等待秒数 |
 
 退出码：`0` 成功、`2` 未登录或登录失效、`3` 接口异常（含 429 限流）、`1` 参数错误。
@@ -635,6 +645,7 @@ python3 -m playwright install chromium
 
 ## 更新记录
 
+* **2027-01-01**：抓取支持 CLI → MCP → Playwright 三级通道自动降级（v1.4.0）—— 新增内置小记 CLI `notea.fetch_cli`（OpenAPI v2 `/api/v2/notes` + `X-Auth-Token`，单页 50 条，无需浏览器 Cookie）作为首选通道；CLI 不可用时自动降级到本地 `yuque-mcp`（`yuque_list_notes` stdio 调用，带正文防覆盖保护），前两级均失败再回退 Playwright（保留自动弹登录与 `auth.json` 注入）；新增 `--engine` 参数（fetch/sync）与 `NOTEA_FETCH_ENGINE` 环境变量；`status` 页显示 Token 可用性与抓取通道；CLI/MCP 通道默认请求间隔调整为 0.3s。
 * **2027-01-01**：修复每次运行都需要重新登录（v1.3.4）—— 根因是 Chromium profile 磁盘 sqlite 中的 `_yuque_session` 因钥匙串加密解密失败被浏览器静默丢弃，而会话级 `yuque_ctoken` 关窗即失。现改为登录/抓取成功时用 Playwright `storage_state` 将内存中的有效 cookie（含会话级 cookie 统一赋 30 天有效期）显式导出到本机私有文件 `~/.notea/auth.json`（权限 600），每次启动浏览器后先 `add_cookies` 注入再访问页面；「状态」页按 `auth.json` 真实会话有效期显示；启动时自动清理残留的 profile 单实例锁与旧登录窗口。
 * **2027-01-01**：修复已登录成功但一直提示需要登录授权（v1.3.3）—— 登录检测改用浏览器上下文 `ctx.request` 后台直查小记接口（共享 httpOnly cookie，不受页面 CORS/URL 限制，8 秒超时），不再死盯页面 URL 是否离开 `/login`（兼容原地 SPA 登录/新窗口授权后原页未刷新场景）；每 4 秒探测一次，识别后自动切到小记页继续；登录提示明确说明需在 notea 弹出的独立窗口内登录（日常 Chrome/Safari 的登录态不共享）。
 * **2027-01-01**：修复授权登录完成后程序卡住不动（v1.3.2）—— 小记登录探测 JS 增加 AbortController + Promise.race 双重超时（防 fetch 挂起导致 evaluate 无限阻塞）；登录等待循环不再强行跳转打断 OAuth 回调/二次验证页，全程打印进度不静默空转；自动跟随最新标签页、手动关窗几秒内退出；抓取登录成功后直接复用已登录浏览器会话续抓（不再关掉重开）；关闭浏览器窗口加 8 秒超时兜底。

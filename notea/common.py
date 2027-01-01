@@ -245,10 +245,15 @@ def save_notes(conn, notes):
     old = {i: c for i, c in conn.execute(
         "SELECT id, content FROM notes WHERE id IN (%s)" % placeholders, ids)}
 
+    # 降级通道（如 MCP list 只给纯文本短预览）标记 _preview_only，避免覆盖库内更长的正文
+    preview_only_ids = {n.get("id") for n in notes if n.get("_preview_only")}
     replace_rows, metadata_only = [], []
     for r in rows:
         prev = old.get(r[0])
-        if looks_truncated(r[6]) and prev and not looks_truncated(prev):
+        new_len = len(r[6] or "")
+        if prev and r[0] in preview_only_ids and len(prev) > new_len:
+            metadata_only.append(r)
+        elif looks_truncated(r[6]) and prev and not looks_truncated(prev):
             metadata_only.append(r)
         else:
             replace_rows.append(r)
@@ -259,7 +264,8 @@ def save_notes(conn, notes):
         )
     if metadata_only:
         conn.executemany(
-            "UPDATE notes SET created_at=?, updated_at=?, published_at=?, "
+            "UPDATE notes SET created_at=?, updated_at=?, "
+            "published_at=COALESCE(?, published_at), "
             "tags=?, word_count=? WHERE id=?",
             [(r[1], r[2], r[3], r[4], r[5], r[0]) for r in metadata_only],
         )

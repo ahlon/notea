@@ -56,7 +56,14 @@ RETRY_INTERVAL = 3.0     # 重试间隔（秒）
 
 def fetch_one_page(bu, offset, limit=DEFAULT_LIMIT, api=API_BASE,
                    order=DEFAULT_ORDER):
-    """在浏览器会话中抓取一页，返回 (has_more, notes列表) 或抛错"""
+    """抓取一页小记并返回 (has_more, notes列表)。
+
+    兼容两类会话对象：
+      1. 带 fetch_page(offset, limit) 方法的通道适配器（CLI / MCP）；
+      2. 提供 .js(code) 的 Playwright 页面会话（PageSession）。
+    """
+    if hasattr(bu, "fetch_page"):
+        return bu.fetch_page(offset, limit=limit)
     js = build_page_js(offset, limit, api, order)
     out = bu.js(js)
     data = json.loads(out)
@@ -100,16 +107,18 @@ def _in_range(note, lo, hi):
 
 def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
               interval=REQUEST_INTERVAL, verbose=True, auto_save=True,
-              start=None, end=None, fast=None, incremental=False, backup=True):
+              start=None, end=None, fast=None, incremental=False, backup=True,
+              page_size=None):
     """
     循环抓取小记并写入 sqlite；可选只抓指定时间段。
 
     参数：
-      bu           浏览器会话库（页面上下文中已绑定，需提供 .js(code) 方法）
+      bu           会话对象（带 fetch_page 方法的 CLI/MCP 适配器，或提供 .js(code) 的浏览器会话）
       db_path      数据库路径（默认 <工具目录>/data/notea.db）
       start_offset 起始 offset（默认 0；断点续跑可传上次进度）
-      max_pages    最多抓取页数（默认 None=全部；每页 20 条）
-      interval     请求间隔秒数（默认 1.2，勿低于 1）
+      max_pages    最多抓取页数（默认 None=全部）
+      page_size    单页拉取条数（默认 None 使用 DEFAULT_LIMIT=20；CLI/MCP 通道可传 50）
+      interval     请求间隔秒数（默认 1.2，浏览器网页接口建议勿低于 1；OpenAPI 通道可低至 0.3）
       verbose      是否打印进度
       auto_save    是否边抓边写库（默认 True）
       start        起始月份（含），YYYY-MM 或 YYYY-MM-DD；None 表示不限
@@ -175,6 +184,7 @@ def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
             scope.append("至 %s" % month_label(end_m))
         print("目标范围: %s（含边界月份）" % " ".join(scope))
 
+    psize = int(page_size) if page_size else DEFAULT_LIMIT
     offset = start_offset
     has_more = True
     pages = 0
@@ -190,7 +200,7 @@ def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
             last_err = None
             for attempt in range(MAX_RETRY + 1):
                 try:
-                    has_more, notes = fetch_one_page(bu, offset, order=order)
+                    has_more, notes = fetch_one_page(bu, offset, limit=psize, order=order)
                     last_err = None
                     break
                 except Exception as e:
@@ -249,13 +259,12 @@ def fetch_all(bu, db_path=None, start_offset=0, max_pages=None,
                 if verbose:
                     print("  已在 offset %d 停止：本页 %d 条均无新增或修改"
                           % (offset, len(notes)))
-                offset += DEFAULT_LIMIT
                 break
             if verbose and (pages <= 2 or pages % 10 == 0 or not has_more):
                 print("  offset %-5d 本页 %d 条 / 命中 %d（累计扫描 %d，命中 %d）%s"
                       % (offset, len(notes), len(kept), scanned, matched,
                          "" if has_more else "已到末页"))
-            offset += DEFAULT_LIMIT
+            offset += psize
             guard += 1
             time.sleep(interval)
 

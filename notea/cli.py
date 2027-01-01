@@ -515,14 +515,9 @@ def cmd_login(args):
     return 0 if ok else 2
 
 
-def cmd_fetch(args):
+def _fetch_via_playwright(args, start, end):
+    """兜底通道：通过 Playwright 浏览器会话抓小记（网页接口失效时自动弹登录授权）"""
     from playwright.sync_api import sync_playwright
-
-    start = normalize_month(args.start)
-    end = normalize_month(args.end)
-    if start and end and start > end:
-        print("起始月份不能晚于结束月份：%s > %s" % (start, end))
-        return 1
 
     with sync_playwright() as pw:
         ctx, page = open_notes_session(pw, headless=not args.show)
@@ -563,10 +558,7 @@ def cmd_fetch(args):
             _close_ctx_quietly(ctx)
             return 3
 
-        scope = describe_period(start, end) if (start or end) else "全部小记"
-        print("开始同步：%s（数据库 %s）" % (scope, args.db))
-        if args.full and (start or end):
-            print("提示：已指定 --from/--to，按时间段处理，--full 不生效。")
+        interval = args.interval if args.interval is not None else 1.2
         bu = PageSession(page)
         try:
             res = fetch.fetch_all(
@@ -574,7 +566,7 @@ def cmd_fetch(args):
                 db_path=args.db,
                 start=start,
                 end=end,
-                interval=args.interval,
+                interval=interval,
                 max_pages=args.max_pages,
                 start_offset=args.offset,
                 incremental=not args.full,
@@ -588,6 +580,12 @@ def cmd_fetch(args):
         _save_storage_state(ctx)
         _close_ctx_quietly(ctx)
 
+    _print_fetch_summary(res, start, end, "Playwright")
+    return 0
+
+
+def _print_fetch_summary(res, start, end, channel_label, elapsed=None):
+    scope = describe_period(start, end) if (start or end) else "全部小记"
     mode_text = {
         "incremental": "增量",
         "all": "全量",
@@ -595,15 +593,95 @@ def cmd_fetch(args):
         "full_scan_filtered": "时间段（扫完整个历史）",
     }.get(res["mode"], res["mode"])
     print()
-    print("完成：%s · %s，扫描 %d 条，命中 %d 条，新增 %d 条，共 %d 页"
+    extra = ("，耗时 %.1f 秒" % elapsed) if elapsed is not None else ""
+    print("完成：%s · %s，扫描 %d 条，命中 %d 条，新增 %d 条，共 %d 页%s"
           % (scope, mode_text, res["scanned"], res["matched"], res["added"],
-             res["pages"]))
+             res["pages"], extra))
     print("数据库现有 %d 条，最新更新时间 %s" % (res["db_total"], res["db_latest"]))
+    print("本次抓取通道：%s" % channel_label)
     if res.get("stopped_early"):
         print("（已提前停止，后面的数据都是库里已同步过的）")
-    _TASK_SUMMARY["fetch"] = "新增 %d 条（库内 %d 条）" % (res["added"], res["db_total"])
+    _TASK_SUMMARY["fetch"] = "新增 %d 条（库内 %d 条）· %s" % (
+        res["added"], res["db_total"], channel_label
+    )
+
+
+def _run_api_fetch_channel(session_cls, label, args, start, end, strict=False):
+    """执行一个非浏览器抓取通道（CLI 或 MCP），返回 (退出码, 是否已完成)"""
+    from .fetch_sources import SourceError
+
+    interval = args.interval if args.interval is not None else 0.3
+    scope = describe_period(start, end) if (start or end) else "全部小记"
+    print("[%s 通道] 预检连接与 Token 鉴权…" % label)
+    session = session_cls()
+    t0 = time.time()
+    try:
+        session.preflight()
+    except SourceError as exc:
+        session.close()
+        print("[%s 通道] 预检未通过：%s%s" % (
+            label, exc, "。" if strict else "，准备降级下一通道。"
+        ))
+        return (3, False) if strict else (0, False)
+
+    print("[%s 通道] 开始抓取：%s（数据库 %s，单页 %d 条，间隔 %.2fs）"
+          % (label, scope, args.db, session.page_size, interval))
+    if args.full and (start or end):
+        print("提示：已指定 --from/--to，按时间段处理，--full 不生效。")
+    try:
+        res = fetch.fetch_all(
+            session,
+            db_path=args.db,
+            start=start,
+            end=end,
+            interval=interval,
+            max_pages=args.max_pages,
+            start_offset=args.offset,
+            incremental=not args.full,
+            backup=not getattr(args, "no_backup", False),
+            page_size=session.page_size,
+        )
+    except Exception as exc:
+        print("[%s 通道] 抓取中断：%s" % (label, exc))
+        print("已入库的数据已保存（按 id 幂等），%s" % (
+            "本次命令失败退出。" if strict else "接下来自动降级下一通道重新执行，不会重复计数已覆盖数据。"
+        ))
+        session.close()
+        return (3, False) if strict else (3, False)
+
+    session.close()
+    _print_fetch_summary(res, start, end, label, elapsed=time.time() - t0)
     print("提示：需要按月文件就跑 notea export")
-    return 0
+    return 0, True
+
+
+def cmd_fetch(args):
+    """抓取入口：默认按 CLI → MCP → Playwright 顺序自动降级；--engine 可指定单一通道"""
+    start = normalize_month(args.start)
+    end = normalize_month(args.end)
+    if start and end and start > end:
+        print("起始月份不能晚于结束月份：%s > %s" % (start, end))
+        return 1
+
+    from .fetch_sources import CliSession, McpSession
+
+    engine = (getattr(args, "engine", None)
+              or os.environ.get("NOTEA_FETCH_ENGINE", "").strip().lower()
+              or "auto")
+
+    if engine in ("auto", "cli"):
+        strict = engine == "cli"
+        rc, done = _run_api_fetch_channel(CliSession, "CLI(OpenAPI Token)", args, start, end, strict=strict)
+        if done or strict:
+            return rc
+    if engine in ("auto", "mcp"):
+        strict = engine == "mcp"
+        rc, done = _run_api_fetch_channel(McpSession, "MCP(yuque-mcp)", args, start, end, strict=strict)
+        if done or strict:
+            return rc
+
+    print("[Playwright 兜底通道] 使用浏览器会话抓取…")
+    return _fetch_via_playwright(args, start, end)
 
 
 def cmd_export(args):
@@ -755,6 +833,7 @@ def cmd_sync(args):
         full=bool(args.full and not (start or end)),
         interval=args.interval, max_pages=args.max_pages, offset=0,
         no_backup=getattr(args, "no_backup", False),
+        engine=getattr(args, "engine", None),
     )
     rc = cmd_fetch(fetch_args)
     if rc != 0:
@@ -778,7 +857,8 @@ def cmd_sync(args):
         repo=args.repo, out=args.out, db=args.db,
         start=up_start, end=up_end, mode=up_mode,
         full=args.full, force=args.force,
-        dry_run=args.dry_run, no_toc=args.no_toc, interval=args.interval,
+        dry_run=args.dry_run, no_toc=args.no_toc,
+        interval=args.interval if args.interval is not None else 1.2,
     )
     rc = cmd_upload(upload_args)
     if rc != 0:
@@ -837,6 +917,10 @@ def cmd_status(args):
     if rows:
         print("最近月份：" + "，".join("%s %d 条" % (m, c) for m, c in rows))
     print("登录状态：%s" % _describe_login_state())
+    token_ok = bool(api.load_token())
+    print("API Token：%s（用于 CLI/MCP 小记抓取与上传知识库）"
+          % ("已配置，无需浏览器登录即可抓取" if token_ok else "未配置，抓取将降级到 Playwright 浏览器"))
+    print("抓取通道：CLI(OpenAPI Token) → MCP(yuque-mcp) → Playwright（默认 auto 自动降级）")
     return 0
 
 
@@ -893,15 +977,17 @@ def build_parser():
     p_login.set_defaults(func=cmd_login)
 
     p_fetch = sub.add_parser("fetch", help="抓取小记写入 sqlite",
-                             description="抓取小记写入 sqlite（默认增量；登录失效会自动弹登录）")
+                             description="抓取小记写入 sqlite（默认 CLI → MCP → Playwright 自动降级）")
     p_fetch.add_argument("--from", "--start", dest="start", metavar="YYYY-MM",
                          help="起始月份（含边界月，可写 YYYY-MM-DD）")
     p_fetch.add_argument("--to", "--end", dest="end", metavar="YYYY-MM",
                          help="结束月份（含边界月，可写 YYYY-MM-DD）")
-    p_fetch.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径（默认 ~/.notea/~/.notea/data/notea.db）")
-    p_fetch.add_argument("--interval", type=float, default=1.2,
-                         metavar="秒", help="每页间隔秒数，勿低于 1（默认 1.2）")
-    p_fetch.add_argument("--max-pages", type=int, default=None, metavar="页", help="最多抓多少页（每页 %d 条）" % DEFAULT_LIMIT)
+    p_fetch.add_argument("--db", default=str(DEFAULT_DB), metavar="路径", help="sqlite 路径（默认 ~/.notea/data/notea.db）")
+    p_fetch.add_argument("--engine", default=None, choices=("auto", "cli", "mcp", "playwright"),
+                         help="抓取通道：auto 按 CLI→MCP→Playwright 自动降级（默认），或指定单一通道；也可用环境变量 NOTEA_FETCH_ENGINE")
+    p_fetch.add_argument("--interval", type=float, default=None,
+                         metavar="秒", help="每页间隔秒数（默认：CLI/MCP 通道 0.3 秒，浏览器通道 1.2 秒）")
+    p_fetch.add_argument("--max-pages", type=int, default=None, metavar="页", help="最多抓多少页（CLI/MCP 每页 50 条，浏览器每页 20 条）")
     p_fetch.add_argument("--offset", type=int, default=0, metavar="偏移", help="起始 offset（断点续跑用）")
     p_fetch.add_argument("--full", action="store_true",
                          help="全量模式：翻完所有页（默认是增量，遇到无变化即停）")
@@ -980,8 +1066,10 @@ def build_parser():
                         help="导出目录（默认 exports/）")
     p_sync.add_argument("--db", default=str(DEFAULT_DB), metavar="路径",
                         help="sqlite 路径（默认 ~/.notea/~/.notea/data/notea.db）")
-    p_sync.add_argument("--interval", type=float, default=1.2, metavar="秒",
-                        help="抓取/上传的请求间隔秒数，勿低于 1（默认 1.2）")
+    p_sync.add_argument("--interval", type=float, default=None, metavar="秒",
+                        help="抓取/上传的请求间隔秒数（默认：抓取按通道自动取 0.3 或 1.2 秒，上传 1.2 秒）")
+    p_sync.add_argument("--engine", default=None, choices=("auto", "cli", "mcp", "playwright"),
+                        help="抓取步骤使用的通道（默认 auto：CLI → MCP → Playwright 自动降级）")
     p_sync.add_argument("--max-pages", type=int, default=None, metavar="页",
                         help="抓取最多翻多少页（调试用）")
     p_sync.add_argument("--force", action="store_true",
