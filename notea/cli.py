@@ -905,6 +905,8 @@ def _select_menu(title, items):
     out = sys.stdout
     pos = 0
     n = len(items)
+    # 进入新菜单前清空当前屏幕（保留向上滚动历史），不残留上一屏菜单或旧命令输出
+    out.write("\x1b[2J\x1b[H")
     out.write(title + "\n")
     out.flush()
 
